@@ -1,0 +1,108 @@
+{
+  "_info": {
+    "name": "CeylonProxy — SLT Zoom Package (VPS3 VLESS+TCP+TLS)",
+    "server": "139.180.139.10",
+    "port": 8443,
+    "protocol": "VLESS + TCP + TLS",
+    "sni": "zoom.us",
+    "uuid": "0de837a7-ec3d-42db-bf72-a7d93d643405",
+    "alpn": ["h2", "http/1.1"],
+    "fingerprint": "chrome",
+    "pinnedPeerCertSha256": "8d182f84ddae849ccfda4d93eef0449163973048b183e290ddb23d6d4e4415aa",
+    "shareLinkTLS": "vless://0de837a7-ec3d-42db-bf72-a7d93d643405@139.180.139.10:8443?type=tcp&encryption=none&security=tls&sni=zoom.us&fp=chrome&alpn=h2%2Chttp%2F1.1&pcs=8d182f84ddae849ccfda4d93eef0449163973048b183e290ddb23d6d4e4415aa#SLT-Zoom-TLS-8443",
+    "shareLinkREALITY": "vless://0de837a7-ec3d-42db-bf72-a7d93d643405@139.180.139.10:443?type=tcp&security=reality&sni=zoom.us&pbk=fsVO7AVCwZr7ojGy5OHSaEOTOLnkQYbI-vIJYKBAYhM&sid=fb8bb0d802569763&fp=chrome&spx=%2F&flow=xtls-rprx-vision#SLT-Zoom-REALITY-443"
+  },
+  "log": {
+    "loglevel": "warning"
+  },
+  "dns": {
+    "servers": ["1.1.1.1", "8.8.8.8"],
+    "queryStrategy": "UseIPv4"
+  },
+  "inbounds": [
+    {
+      "tag": "socks-in",
+      "port": 10808,
+      "listen": "127.0.0.1",
+      "protocol": "socks",
+      "settings": { "auth": "noauth", "udp": true },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": ["http", "tls", "quic"],
+        "routeOnly": false
+      }
+    },
+    {
+      "tag": "http-in",
+      "port": 10809,
+      "listen": "127.0.0.1",
+      "protocol": "http"
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "proxy",
+      "protocol": "vless",
+      "settings": {
+        "vnext": [
+          {
+            "address": "139.180.139.10",
+            "port": 8443,
+            "users": [
+              {
+                "id": "0de837a7-ec3d-42db-bf72-a7d93d643405",
+                "flow": "",
+                "encryption": "none"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "tls",
+        "tlsSettings": {
+          "serverName": "zoom.us",
+          "allowInsecure": false,
+          "pinnedPeerCertSha256": "8d182f84ddae849ccfda4d93eef0449163973048b183e290ddb23d6d4e4415aa",
+          "fingerprint": "chrome",
+          "alpn": ["h2", "http/1.1"]
+        },
+        "sockopt": {
+          "tcpFastOpen": true,
+          "tcpKeepAliveInterval": 30
+        }
+      },
+      "mux": { "enabled": false, "concurrency": -1 }
+    },
+    {
+      "tag": "direct",
+      "protocol": "freedom",
+      "settings": { "domainStrategy": "UseIPv4" }
+    },
+    {
+      "tag": "blocked",
+      "protocol": "blackhole"
+    }
+  ],
+  "routing": {
+    "domainStrategy": "IPIfNonMatch",
+    "rules": [
+      {
+        "type": "field",
+        "outboundTag": "direct",
+        "ip": ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+      },
+      {
+        "type": "field",
+        "outboundTag": "direct",
+        "domain": ["localhost", "*.local"]
+      },
+      {
+        "type": "field",
+        "outboundTag": "blocked",
+        "domain": ["geosite:category-ads-all"]
+      }
+    ]
+  }
+}

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 760 165" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="ink">
+      <stop stop-color="#30dcc7" stop-opacity="0"/>
+      <stop offset=".25" stop-color="#30dcc7" stop-opacity=".32"/>
+      <stop offset=".54" stop-color="#62ffe1" stop-opacity=".68"/>
+      <stop offset=".85" stop-color="#30dcc7" stop-opacity=".09"/>
+      <stop offset="1" stop-color="#30dcc7" stop-opacity=".21"/>
+    </linearGradient>
+    <path id="curve" d="M-5 110C115 170 145 10 275 75S430 130 515 71 680 0 810 95"/>
+    <g id="strand">
+      <use xlink:href="#curve"/>
+      <use xlink:href="#curve" transform="translate(1 -4) skewY(.66)"/>
+      <use xlink:href="#curve" transform="translate(2 -8) skewY(1.32)"/>
+      <use xlink:href="#curve" transform="translate(3 -12) skewY(1.98)"/>
+    </g>
+    <g id="mesh">
+      <use xlink:href="#strand"/>
+      <use xlink:href="#strand" transform="translate(4 -16) skewY(2.64)"/>
+      <use xlink:href="#strand" transform="translate(8 -32) skewY(5.26)"/>
+      <use xlink:href="#strand" transform="translate(12 -48) skewY(7.87)"/>
+    </g>
+  </defs>
+  <g stroke="url(#ink)" fill="none" stroke-width=".8">
+    <use xlink:href="#mesh" transform="translate(-2 25) skewY(-6)"/>
+    <use xlink:href="#mesh" transform="translate(14 -39) skewY(4.55)"/>
+    <use xlink:href="#mesh" transform="translate(60 80) skewY(-13)" opacity=".55"/>
+  </g>
+</svg>

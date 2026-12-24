@@ -1,163 +1,132 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>CeylonProxy</title>
-    <meta name="description" content="CeylonProxy Management Panel — Manage VLESS and Trojan proxies with ease">
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Dashboard · CeylonProxy</title>
+    <link rel="icon" href="/static/mark.svg">
+    <link rel="stylesheet" href="/static/vendor/icons.css">
     <link rel="stylesheet" href="/static/style.css">
+    <script src="/static/dashboard.js" defer></script>
 </head>
 <body>
-    <!-- Sidebar -->
+    <a class="skip" href="#main">Skip to content</a>
+    <div id="scrim" hidden onclick="toggleSidebar(false)"></div>
     <aside class="sidebar" id="sidebar">
-        <div class="sidebar-header">
-            <div class="logo-icon"><i class="bi bi-shield-lock-fill"></i></div>
-            <div>
-                <div class="logo-text">CeylonProxy</div>
-                <div class="logo-sub">v3.2</div>
-            </div>
+        <div class="brand"><img src="/static/mark.svg" alt="" width="34" height="34">CeylonProxy
+            <button class="menu-toggle" aria-label="Close navigation" onclick="toggleSidebar(false)"><i class="bi bi-x-lg"></i></button>
         </div>
-        <nav class="sidebar-nav">
-            <a class="nav-item active" data-tab="dashboard" onclick="switchTab('dashboard')">
-                <i class="bi bi-speedometer2"></i> Dashboard
+        <nav aria-label="Main">
+            {% for group, items in [
+                ('Workspace', [('dashboard','grid','Dashboard'), ('inbounds','hdd-stack','Inbounds'),
+                               ('speedtest','speedometer2','Speed Test'), ('logs','terminal','Xray Logs')]),
+                ('Management', [('isbtv','tv','SponsorBlock TV'), ('ssl','shield-lock','SSL Certs'),
+                                ('settings','gear','Settings')])
+            ] %}
+            <div class="nav-group">{{ group }}</div>
+            {% for tab, icon, label in items %}
+            <a href="#{{ tab }}" class="nav-item" data-tab="{{ tab }}">
+                <i class="bi bi-{{ icon }}" aria-hidden="true"></i>{{ label }}
             </a>
-            <a class="nav-item" data-tab="inbounds" onclick="switchTab('inbounds')">
-                <i class="bi bi-plug-fill"></i> Inbounds
-            </a>
-            <a class="nav-item" data-tab="speedtest" onclick="switchTab('speedtest')">
-                <i class="bi bi-lightning-charge-fill"></i> Speed Test
-            </a>
-            <a class="nav-item" data-tab="logs" onclick="switchTab('logs')">
-                <i class="bi bi-terminal-fill"></i> Xray Logs
-            </a>
-            <a class="nav-item" data-tab="isbtv" onclick="switchTab('isbtv')">
-                <i class="bi bi-tv-fill"></i> SponsorBlock TV
-            </a>
-            <a class="nav-item" data-tab="ssl" onclick="switchTab('ssl')">
-                <i class="bi bi-file-earmark-lock2-fill"></i> SSL Certs
-            </a>
-            <a class="nav-item" data-tab="settings" onclick="switchTab('settings')">
-                <i class="bi bi-gear-fill"></i> Settings
-            </a>
+            {% endfor %}
+            {% endfor %}
         </nav>
         <div class="sidebar-footer">
-            <a href="/logout" class="nav-item logout-btn">
-                <i class="bi bi-box-arrow-left"></i> Logout
-            </a>
+            <div class="avatar">{{ session.username[:1]|upper }}</div>
+            <div class="account">{{ session.username }}<small>Administrator</small></div>
+            <a href="/logout" title="Sign out" aria-label="Sign out" class="icon-btn"><i class="bi bi-box-arrow-right"></i></a>
         </div>
     </aside>
-
-    <!-- Main Content -->
-    <main class="main-content">
-        <!-- Top Bar -->
+    <main id="main" class="main-content" tabindex="-1">
         <header class="topbar">
-            <button class="menu-toggle" onclick="toggleSidebar()"><i class="bi bi-list"></i></button>
-            <h2 class="page-title" id="pageTitle">Dashboard</h2>
+            <button id="menu" class="menu-toggle" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false" onclick="toggleSidebar(true)"><i class="bi bi-list"></i></button>
+            <h1 id="pageTitle" tabindex="-1">Dashboard</h1>
             <div class="topbar-right">
-                <button class="btn btn-accent btn-quick-create" onclick="showQuickCreate()">
-                    <i class="bi bi-lightning-charge-fill"></i> Quick Create
+                <div id="refreshGroup">
+                    <span id="freshness">Connecting…</span>
+                    <button id="refreshBtn" class="icon-btn btn-secondary" title="Refresh dashboard" aria-label="Refresh dashboard" onclick="refreshTab()"><i class="bi bi-arrow-clockwise"></i></button>
+                </div>
+                <button class="btn btn-accent" onclick="showQuickCreate()" aria-label="Quick Create">
+                    <i class="bi bi-plus-lg"></i><span>Quick Create</span>
                 </button>
-                <span class="user-badge"><i class="bi bi-person-circle"></i> {{ session.username }}</span>
             </div>
         </header>
-
-        <!-- Dashboard Tab -->
-        <div class="tab-content active" id="tab-dashboard">
-            <!-- VPN Control Card -->
-            <div class="vpn-control-card loading" id="vpnCard">
-                <div class="vpn-left">
-                    <div class="vpn-icon" id="vpnIcon"><i class="bi bi-shield-check"></i></div>
-                    <div class="vpn-info">
-                        <div class="vpn-title">WireGuard VPN</div>
-                        <div class="vpn-status" id="vpnStatusText"><i class="bi bi-hourglass-split"></i> Loading status...</div>
-                        <div class="vpn-ip" id="vpnIP"></div>
+        <div id="tab-dashboard" class="tab-content active">
+            <div id="statsError" role="alert" class="result-box error" hidden></div>
+            <section class="vpn-card card" id="vpnCard">
+                <div class="shield"><i class="bi bi-shield" id="vpnIcon"></i></div>
+                <div class="vpn-info">
+                    <div class="vpn-heading">
+                        <h2>WireGuard VPN</h2>
+                        <span class="badge" id="vpnStatusText" role="status">Checking…</span>
                     </div>
+                    <div id="vpnIP">Checking network interface</div>
                 </div>
-                <div class="vpn-right" id="vpnToggleWrap" style="display:none">
-                    <label class="toggle-switch" id="vpnToggleLabel">
-                        <input type="checkbox" id="vpnToggle" onchange="toggleVPN()">
-                        <span class="toggle-slider"></span>
-                    </label>
-                </div>
+                <label class="toggle-switch">
+                    <input type="checkbox" id="vpnToggle" role="switch" aria-label="WireGuard VPN" onchange="toggleVPN()" disabled>
+                    <span class="toggle-slider"></span>
+                </label>
+            </section>
+            <div class="resources">
+                {% for key, label, icon in [('Cpu', 'CPU usage','cpu'), ('Mem','Memory','memory'), ('Disk','Disk storage','device-ssd')] %}
+                <section class="resource card {{ key }}">
+                    <h2><i class="bi bi-{{ icon }}"></i>{{ label }}</h2>
+                    <div class="metric">
+                        <strong id="stat{{ key }}Pct">—</strong>
+                        <span id="stat{{ key }}Detail">—</span>
+                    </div>
+                    <div class="track"><div id="{{ key }}Bar"></div></div>
+                </section>
+                {% endfor %}
             </div>
-
-            <div class="chart-card">
-                <canvas id="trafficChart"></canvas>
-            </div>
-
-            <div class="gauges-container">
-                <div class="gauge-card">
-                    <div class="gauge-wrap">
-                        <svg viewBox="0 0 100 55">
-                            <path class="gauge-bg" d="M 10 50 A 40 40 0 0 1 90 50" />
-                            <path class="gauge-progress" id="cpuRing" stroke="#10b981" d="M 10 50 A 40 40 0 0 1 90 50" stroke-dasharray="0, 126" />
-                        </svg>
-                        <div class="gauge-value" id="statCpuPct">0%</div>
+            <div class="overview">
+                <section class="card chart-card">
+                    <div class="section-heading">
+                        <h2>Network traffic</h2>
+                        <select id="chartWindow" aria-label="Traffic history" onchange="drawTraffic()">
+                            <option value="60">Last minute</option>
+                            <option value="300" selected>Last 5 minutes</option>
+                        </select>
                     </div>
-                    <div class="gauge-label">CPU</div>
-                    <div class="gauge-sub">Utilization</div>
-                </div>
-
-                <div class="gauge-card">
-                    <div class="gauge-wrap">
-                        <svg viewBox="0 0 100 55">
-                            <path class="gauge-bg" d="M 10 50 A 40 40 0 0 1 90 50" />
-                            <path class="gauge-progress" id="memRing" stroke="#3b82f6" d="M 10 50 A 40 40 0 0 1 90 50" stroke-dasharray="0, 126" />
-                        </svg>
-                        <div class="gauge-value" id="statMemPct">0%</div>
+                    <div class="rates">
+                        <div><span><i class="bi bi-arrow-down-left"></i> Download</span><strong id="rx">—</strong> Mbps</div>
+                        <div><span><i class="bi bi-arrow-up-right"></i> Upload</span><strong id="tx">—</strong> Mbps</div>
                     </div>
-                    <div class="gauge-label">Memory</div>
-                    <div class="gauge-sub" id="statMemDetail">— / —</div>
-                </div>
-
-                <div class="gauge-card">
-                    <div class="gauge-wrap">
-                        <svg viewBox="0 0 100 55">
-                            <path class="gauge-bg" d="M 10 50 A 40 40 0 0 1 90 50" />
-                            <path class="gauge-progress" id="diskRing" stroke="#06b6d4" d="M 10 50 A 40 40 0 0 1 90 50" stroke-dasharray="0, 126" />
-                        </svg>
-                        <div class="gauge-value" id="statDiskPct">0%</div>
+                    <div id="plot">
+                        <svg id="trafficChart" role="img" aria-label="Network throughput in megabits per second"></svg>
+                        <div id="chartHint">Waiting for traffic samples…</div>
+                        <div id="chartTip" hidden></div>
                     </div>
-                    <div class="gauge-label">Disk Storage</div>
-                    <div class="gauge-sub" id="statDiskDetail">— / —</div>
-                </div>
-            </div>
-
-            <div class="info-rows border-box">
-                <div class="info-banner">
-                    <div class="info-item"><span>Server Uptime:</span> <strong class="badge" id="statUptime">—</strong></div>
-                    <div class="info-item"><span>Xray Status:</span> <strong class="badge badge-green" id="statXray">—</strong></div>
-                    <div class="info-item"><span>Active Conns:</span> <strong class="badge badge-blue" id="statConns">—</strong></div>
-                </div>
-                <div class="info-banner">
-                    <div class="info-item"><span>Public IP:</span> <strong id="statIP">—</strong></div>
-                    <div class="info-item"><span>VPN Transfer:</span> <strong id="statTransfer">—</strong></div>
-                </div>
+                </section>
+                <section class="card details">
+                    <h2>Server details</h2>
+                    <dl>
+                        {% for field, name, icon in [('Xray','Xray service','activity'),('Conns','Xray connections','diagram-3'),
+                           ('Uptime','Uptime','clock'),('IP','Public IP','globe2'),('Transfer','VPN transfer','arrow-down-up'),
+                           ('Handshake','Handshake','link-45deg')] %}
+                        <div><dt><i class="bi bi-{{ icon }}"></i>{{ name }}</dt><dd id="stat{{ field }}">—</dd></div>
+                        {% endfor %}
+                    </dl>
+                    <a href="#speedtest" class="speed-link">Open Speed Test <i class="bi bi-arrow-right"></i></a>
+                </section>
             </div>
         </div>
-
-        <!-- Inbounds Tab -->
         <div class="tab-content" id="tab-inbounds">
             <div class="tab-header">
-                <h3>Inbound Connections</h3>
-                <div class="tab-header-actions">
-                    <button class="btn btn-accent" onclick="showQuickCreate()">
-                        <i class="bi bi-lightning-charge-fill"></i> Quick Create
-                    </button>
-                    <button class="btn btn-secondary" onclick="showCreateInbound()">
-                        <i class="bi bi-plus-lg"></i> Advanced
-                    </button>
-                </div>
+                <input id="inboundSearch" type="search" aria-label="Search inbounds and clients" placeholder="Search name, port, SNI or client" oninput="filterInbounds()">
+                <button class="btn btn-secondary" onclick="showCreateInbound()"><i class="bi bi-plus-lg"></i> Advanced setup</button>
             </div>
             <div id="inboundsList"></div>
+            <div class="pager" id="pager" hidden>
+                <button class="btn btn-secondary" id="prevPage" onclick="renderInbounds(-1)">Previous</button>
+                <span id="pageNumber" role="status"></span>
+                <button class="btn btn-secondary" id="nextPage" onclick="renderInbounds(1)">Next</button>
+            </div>
         </div>
 
         <!-- Speedtest Tab -->
         <div class="tab-content" id="tab-speedtest">
-            <div class="tab-header"><h3><i class="bi bi-lightning-charge-fill"></i> Server Speed Test</h3></div>
+            <div class="tab-header"><h2><i class="bi bi-lightning-charge-fill"></i> Server speed test</h2></div>
             <div class="speedtest-container">
                 <div class="speedtest-hero">
                     <div class="speedtest-gauge" id="speedGauge">
@@ -169,7 +138,7 @@
                                     transform="rotate(-90 100 100)" id="gaugeCircle"/>
                                 <defs>
                                     <linearGradient id="gaugeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                                        <stop offset="0%" stop-color="#7c3aed"/>
+                                        <stop offset="0%" stop-color="#80aaff"/>
                                         <stop offset="50%" stop-color="#06b6d4"/>
                                         <stop offset="100%" stop-color="#10b981"/>
                                     </linearGradient>
@@ -184,7 +153,7 @@
                     <button class="btn btn-accent btn-speedtest" id="speedtestBtn" onclick="runSpeedtest()">
                         <i class="bi bi-play-fill"></i> Run Speed Test
                     </button>
-                    <p class="speedtest-hint" id="speedtestHint">Tests download/upload speed and latency from your server</p>
+                    <p class="speedtest-hint" id="speedtestHint" role="status">Measures this server’s connection to Cloudflare. Uses about 27 MB per test.</p>
                 </div>
                 <div class="speedtest-results" id="speedtestResults" style="display:none">
                     <div class="speed-card download">
@@ -212,7 +181,7 @@
         <!-- iSponsorBlockTV Tab -->
         <div class="tab-content" id="tab-isbtv">
             <div class="tab-header">
-                <h3><i class="bi bi-tv-fill"></i> iSponsorBlock TV</h3>
+                <h2><i class="bi bi-tv-fill"></i> iSponsorBlock TV</h2>
                 <div class="tab-header-actions">
                     <button class="btn btn-sm btn-secondary" onclick="loadISBTV()" id="isbtvRefreshBtn">
                         <i class="bi bi-arrow-clockwise"></i> Refresh
@@ -235,13 +204,13 @@
                             </div>
                         </div>
                         <div style="display:flex;gap:8px;flex-wrap:wrap">
-                            <button class="btn btn-sm" style="background:#10b981" onclick="isbtvControl('start')" id="isbtvStartBtn">
+                            <button class="btn btn-sm btn-primary" onclick="isbtvControl('start')" id="isbtvStartBtn">
                                 <i class="bi bi-play-fill"></i> Start
                             </button>
                             <button class="btn btn-sm btn-secondary" onclick="isbtvControl('restart')" id="isbtvRestartBtn">
                                 <i class="bi bi-arrow-clockwise"></i> Restart
                             </button>
-                            <button class="btn btn-sm" style="background:#ef4444" onclick="isbtvControl('stop')" id="isbtvStopBtn">
+                            <button class="btn btn-sm btn-danger" onclick="isbtvControl('stop')" id="isbtvStopBtn">
                                 <i class="bi bi-stop-fill"></i> Stop
                             </button>
                         </div>
@@ -250,13 +219,13 @@
                     <!-- Not Installed Banner -->
                     <div id="isbtvNotInstalled" style="display:none;margin-top:16px;padding:16px;background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.3);border-radius:10px;">
                         <div style="font-size:0.95rem;font-weight:600;color:#ef4444;margin-bottom:6px"><i class="bi bi-exclamation-triangle-fill"></i> iSponsorBlockTV Not Installed</div>
-                        <div style="font-size:0.85rem;color:var(--text)">The iSponsorBlockTV service is not found on this server. To install it, run <code>sudo bash setup.sh</code> on your server again (it will safely add missing components).</div>
+                        <div style="font-size:0.85rem;color:var(--text)">Check that iSponsorBlockTV is installed and the service is available on this server.</div>
                     </div>
 
                     <!-- Skip Stats -->
                     <div id="isbtvStatsWrap" style="margin-top:20px;padding-top:16px;border-top:1px solid var(--border)">
                         <div style="font-size:0.75rem;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:0.08em;margin-bottom:12px">
-                            Session Skip Stats
+                            Recent skips · last 200 log lines
                         </div>
                         <div style="display:flex;gap:12px;flex-wrap:wrap">
                             <div class="speed-card" style="flex:1;min-width:120px;padding:14px;text-align:center">
@@ -308,17 +277,17 @@
 
                     <div style="display:flex;gap:24px;flex-wrap:wrap;margin-bottom:14px">
                         <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:0.9rem">
-                            <label class="toggle-switch" style="transform:scale(0.85)">
-                                <input type="checkbox" id="isbtvMuteAds" onchange="saveISBTVConfig()">
+                            <span class="toggle-switch">
+                                <input type="checkbox" id="isbtvMuteAds" aria-label="Mute ads">
                                 <span class="toggle-slider"></span>
-                            </label>
+                            </span>
                             <span>Mute Ads</span>
                         </label>
                         <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:0.9rem">
-                            <label class="toggle-switch" style="transform:scale(0.85)">
-                                <input type="checkbox" id="isbtvSkipAds" onchange="saveISBTVConfig()">
+                            <span class="toggle-switch">
+                                <input type="checkbox" id="isbtvSkipAds" aria-label="Skip ads">
                                 <span class="toggle-slider"></span>
-                            </label>
+                            </span>
                             <span>Skip Ads (YouTube Premium style)</span>
                         </label>
                     </div>
@@ -336,13 +305,13 @@
                         <div style="font-size:0.9rem;font-weight:600;color:var(--text)">
                             <i class="bi bi-journal-text"></i> Live Logs
                         </div>
-                        <div style="display:flex;gap:8px;align-items:center">
-                            <input type="text" class="log-search" id="isbtvLogFilter" placeholder="Filter logs..." oninput="filterISBTVLogs()" style="width:160px">
-                            <button class="btn btn-sm btn-secondary" id="isbtvLogPauseBtn" onclick="toggleISBTVLogPause()">
+                        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                            <input type="text" class="log-search" id="isbtvLogFilter" aria-label="Filter TV logs" placeholder="Filter logs..." oninput="filterISBTVLogs()" style="width:160px">
+                            <button class="btn btn-sm btn-secondary" id="isbtvLogPauseBtn" aria-label="Pause TV log updates" onclick="toggleISBTVLogPause()">
                                 <i class="bi bi-pause-fill" id="isbtvLogPauseIcon"></i>
                             </button>
                             <span class="live-indicator active" id="isbtvLiveIndicator">
-                                <span class="live-dot"></span> Live
+                                <span class="live-dot"></span> <span id="tvLiveText">Live</span>
                             </span>
                         </div>
                     </div>
@@ -356,14 +325,14 @@
         <!-- Logs Tab -->
         <div class="tab-content" id="tab-logs">
             <div class="tab-header">
-                <h3><i class="bi bi-terminal-fill"></i> Xray Logs</h3>
+                <h2><i class="bi bi-terminal-fill"></i> Xray Logs</h2>
                 <div class="tab-header-actions">
-                    <select id="logType" onchange="loadLogs()" class="log-select">
+                    <select id="logType" aria-label="Log type" onchange="changeLogType()" class="log-select">
                         <option value="access">Access Log</option>
                         <option value="error">Error Log</option>
                     </select>
-                    <input type="text" class="log-search" id="logSearch" placeholder="Filter logs..." oninput="filterLogs()">
-                    <button class="btn btn-sm btn-secondary" id="logPauseBtn" onclick="toggleLogPause()">
+                    <input type="text" class="log-search" id="logSearch" aria-label="Filter logs" placeholder="Filter logs..." oninput="filterLogs()">
+                    <button class="btn btn-sm btn-secondary" id="logPauseBtn" aria-label="Pause log updates" onclick="toggleLogPause()">
                         <i class="bi bi-pause-fill" id="logPauseIcon"></i>
                     </button>
                     <span class="live-indicator active" id="liveIndicator">
@@ -378,13 +347,13 @@
 
         <!-- SSL Tab -->
         <div class="tab-content" id="tab-ssl">
-            <div class="tab-header"><h3>SSL Certificate Management</h3></div>
+            <div class="tab-header"><h2>SSL Certificate Management</h2></div>
             <div class="card">
                 <div class="card-body">
                     <p class="card-desc"><i class="bi bi-info-circle"></i> Enter your domain to automatically obtain a Let's Encrypt SSL certificate.</p>
                     <div class="form-row">
                         <div class="form-group flex-1">
-                            <label><i class="bi bi-globe2"></i> Domain</label>
+                            <label for="sslDomain"><i class="bi bi-globe2"></i> Domain</label>
                             <input type="text" id="sslDomain" placeholder="e.g. yourdomain.duckdns.org">
                         </div>
                         <button class="btn btn-primary" onclick="obtainSSL()" id="sslBtn">
@@ -399,19 +368,19 @@
 
         <!-- Settings Tab -->
         <div class="tab-content" id="tab-settings">
-            <div class="tab-header"><h3>Panel Settings</h3></div>
+            <div class="tab-header"><h2>Panel Settings</h2></div>
             <div class="card">
                 <div class="card-body">
                     <div class="form-group">
-                        <label><i class="bi bi-hdd-network"></i> Panel Port</label>
-                        <input type="number" id="setPanelPort" placeholder="8443">
+                        <label for="setPanelPort"><i class="bi bi-hdd-network"></i> Panel Port</label>
+                        <input type="number" id="setPanelPort" required min="1" max="65535" placeholder="8443">
                     </div>
                     <div class="form-group">
-                        <label><i class="bi bi-diagram-3"></i> DNS Servers (comma-separated)</label>
+                        <label for="setDns"><i class="bi bi-diagram-3"></i> DNS Servers (comma-separated)</label>
                         <input type="text" id="setDns" placeholder="1.1.1.1,8.8.8.8">
                     </div>
                     <div class="form-group">
-                        <label><i class="bi bi-signpost-split"></i> Domain Strategy</label>
+                        <label for="setStrategy"><i class="bi bi-signpost-split"></i> Domain Strategy</label>
                         <select id="setStrategy">
                             <option value="IPIfNonMatch">IPIfNonMatch</option>
                             <option value="AsIs">AsIs</option>
@@ -423,11 +392,11 @@
             </div>
             <div class="card" style="margin-top:20px">
                 <div class="card-body">
-                    <h4><i class="bi bi-key-fill"></i> Change Password</h4>
+                    <h3><i class="bi bi-key-fill"></i> Change Password</h3>
                     <div class="form-row" style="margin-top:12px">
                         <div class="form-group flex-1">
-                            <label>New Password</label>
-                            <input type="password" id="newPassword" placeholder="New password">
+                            <label for="newPassword">New Password</label>
+                            <input type="password" id="newPassword" autocomplete="new-password" minlength="8" placeholder="At least 8 characters" required>
                         </div>
                         <button class="btn btn-secondary" onclick="changePassword()"><i class="bi bi-arrow-repeat"></i> Update</button>
                     </div>
@@ -435,7 +404,7 @@
             </div>
             <div class="card" style="margin-top:20px">
                 <div class="card-body">
-                    <h4><i class="bi bi-hdd-rack-fill"></i> Server Management</h4>
+                    <h3><i class="bi bi-hdd-rack-fill"></i> Server Management</h3>
                     <div id="serviceStatus" style="margin-top:12px;display:grid;gap:8px"></div>
                     <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap">
                         <button class="btn btn-warning" onclick="restartXray()"><i class="bi bi-arrow-clockwise"></i> Restart Xray</button>
@@ -446,7 +415,7 @@
             <!-- System Info -->
             <div class="card" style="margin-top:20px" id="sysInfoCard">
                 <div class="card-body">
-                    <h4><i class="bi bi-info-circle-fill"></i> System Information</h4>
+                    <h3><i class="bi bi-info-circle-fill"></i> System Information</h3>
                     <div class="sys-info-grid" id="sysInfoGrid" style="margin-top:12px">Loading...</div>
                 </div>
             </div>
@@ -454,55 +423,54 @@
     </main>
 
     <!-- Quick Create Modal -->
-    <div class="modal-overlay" id="modalOverlay" onclick="closeAllModals()"></div>
-    <div class="modal" id="quickModal">
+    <dialog class="modal" id="quickModal" aria-labelledby="quickModalTitle">
         <div class="modal-header accent-header">
-            <h3><i class="bi bi-lightning-charge-fill"></i> Quick Create V2Ray</h3>
-            <button class="modal-close" onclick="closeAllModals()"><i class="bi bi-x-lg"></i></button>
+            <h3 id="quickModalTitle"><i class="bi bi-lightning-charge-fill"></i> Quick Create</h3>
+            <button class="modal-close" aria-label="Close dialog" onclick="closeAllModals()"><i class="bi bi-x-lg"></i></button>
         </div>
         <div class="modal-body">
             <div class="form-row">
                 <div class="form-group flex-1">
-                    <label><i class="bi bi-diagram-2"></i> Protocol</label>
+                    <label for="qcProtocol"><i class="bi bi-diagram-2"></i> Protocol</label>
                     <select id="qcProtocol">
                         <option value="vless">VLESS</option>
                         <option value="trojan">Trojan</option>
                     </select>
                 </div>
                 <div class="form-group flex-1">
-                    <label><i class="bi bi-ethernet"></i> Port</label>
-                    <input type="number" id="qcPort" value="443" placeholder="443">
+                    <label for="qcPort"><i class="bi bi-ethernet"></i> Port</label>
+                    <input type="number" id="qcPort" required min="1" max="65535" value="443" placeholder="443">
                 </div>
             </div>
             <div class="form-row">
                 <div class="form-group flex-1">
-                    <label><i class="bi bi-hdd-network"></i> Transport</label>
+                    <label for="qcTransport"><i class="bi bi-hdd-network"></i> Transport</label>
                     <select id="qcTransport">
-                        <option value="tcp" selected>TCP (Fastest)</option>
+                        <option value="tcp" selected>TCP</option>
                         <option value="ws">WebSocket</option>
                     </select>
                 </div>
                 <div class="form-group flex-1">
-                    <label><i class="bi bi-tag"></i> Name / Remark</label>
+                    <label for="qcRemark"><i class="bi bi-tag"></i> Name / Remark</label>
                     <input type="text" id="qcRemark" placeholder="e.g. My-VPN">
                 </div>
             </div>
             <div class="form-group">
-                <label><i class="bi bi-globe"></i> SNI (for tunneling)</label>
+                <label for="qcSNI"><i class="bi bi-globe"></i> SNI (for tunneling)</label>
                 <input type="text" id="qcSNI" value="teams.microsoft.com" placeholder="teams.microsoft.com">
             </div>
             <div class="form-group">
-                <label><i class="bi bi-person"></i> Client Email / Name</label>
+                <label for="qcEmail"><i class="bi bi-person"></i> Client Email / Name</label>
                 <input type="text" id="qcEmail" placeholder="e.g. user@email.com (auto-generated if empty)">
             </div>
             <div class="form-row">
                 <div class="form-group flex-1">
-                    <label><i class="bi bi-speedometer"></i> Traffic (GB, 0=∞)</label>
-                    <input type="number" id="qcGB" value="0">
+                    <label for="qcGB"><i class="bi bi-speedometer"></i> Traffic (GB, 0 = unlimited)</label>
+                    <input type="number" id="qcGB" required min="0" value="0">
                 </div>
                 <div class="form-group flex-1">
-                    <label><i class="bi bi-calendar-event"></i> Expiry (days, 0=∞)</label>
-                    <input type="number" id="qcExpiry" value="0">
+                    <label for="qcExpiry"><i class="bi bi-calendar-event"></i> Expiry (days, 0 = unlimited)</label>
+                    <input type="number" id="qcExpiry" required min="0" value="0">
                 </div>
             </div>
         </div>
@@ -512,92 +480,92 @@
                 <i class="bi bi-lightning-charge-fill"></i> Create & Get Link
             </button>
         </div>
-    </div>
+    </dialog>
 
     <!-- Result Modal -->
-    <div class="modal" id="resultModal">
+    <dialog class="modal" id="resultModal" aria-labelledby="resultModalTitle">
         <div class="modal-header success-header">
-            <h3><i class="bi bi-check-circle-fill"></i> V2Ray Created!</h3>
-            <button class="modal-close" onclick="closeAllModals()"><i class="bi bi-x-lg"></i></button>
+            <h3 id="resultModalTitle"><i class="bi bi-check-circle-fill"></i> Connection created</h3>
+            <button class="modal-close" aria-label="Close dialog" onclick="closeAllModals()"><i class="bi bi-x-lg"></i></button>
         </div>
         <div class="modal-body result-modal-body">
             <div class="result-msg" id="resultMsg"></div>
             <div class="qr-container" id="qrContainer"></div>
-            <label class="link-label"><i class="bi bi-link-45deg"></i> Share Link</label>
+            <label class="link-label" for="resultLink"><i class="bi bi-link-45deg"></i> Share Link</label>
             <textarea id="resultLink" class="share-link-box" readonly></textarea>
             <button class="btn btn-primary copy-btn" onclick="copyResultLink()">
                 <i class="bi bi-clipboard"></i> Copy Link
             </button>
         </div>
-    </div>
+    </dialog>
 
     <!-- Advanced Inbound Modal -->
-    <div class="modal" id="inboundModal">
+    <dialog class="modal" id="inboundModal" aria-labelledby="modalTitle">
         <div class="modal-header">
             <h3 id="modalTitle"><i class="bi bi-plus-circle"></i> New Inbound</h3>
-            <button class="modal-close" onclick="closeAllModals()"><i class="bi bi-x-lg"></i></button>
+            <button class="modal-close" aria-label="Close dialog" onclick="closeAllModals()"><i class="bi bi-x-lg"></i></button>
         </div>
         <div class="modal-body">
             <input type="hidden" id="editInboundId">
-            <div class="form-group floating-group">
+            <div class="form-group">
+                <label class="floating-label" for="ibRemark"><i class="bi bi-tag"></i> Remark / Name</label>
                 <input type="text" id="ibRemark" class="floating-input" placeholder=" ">
-                <label class="floating-label"><i class="bi bi-tag"></i> Remark / Name</label>
             </div>
             <div class="form-row">
                 <div class="form-group flex-1">
-                    <label class="static-label"><i class="bi bi-diagram-2"></i> Protocol</label>
+                    <label class="static-label" for="ibProtocol"><i class="bi bi-diagram-2"></i> Protocol</label>
                     <select id="ibProtocol" class="select-input"><option value="vless">VLESS</option><option value="trojan">Trojan</option></select>
                 </div>
-                <div class="form-group flex-1 floating-group">
-                    <input type="number" id="ibPort" class="floating-input" placeholder=" " value="443">
-                    <label class="floating-label"><i class="bi bi-ethernet"></i> Port</label>
+                <div class="form-group flex-1">
+                    <label class="floating-label" for="ibPort"><i class="bi bi-ethernet"></i> Port</label>
+                    <input type="number" id="ibPort" required min="1" max="65535" class="floating-input" placeholder=" " value="443">
                 </div>
             </div>
             <div class="form-row">
                 <div class="form-group flex-1">
-                    <label class="static-label"><i class="bi bi-hdd-network"></i> Transport</label>
-                    <select id="ibTransport" class="select-input"><option value="tcp" selected>TCP (Fastest)</option><option value="ws">WebSocket</option></select>
+                    <label class="static-label" for="ibTransport"><i class="bi bi-hdd-network"></i> Transport</label>
+                    <select id="ibTransport" class="select-input"><option value="tcp" selected>TCP</option><option value="ws">WebSocket</option></select>
                 </div>
-                <div class="form-group flex-1 floating-group">
+                <div class="form-group flex-1">
+                    <label class="floating-label" for="ibSNI"><i class="bi bi-globe"></i> SNI (Optional)</label>
                     <input type="text" id="ibSNI" class="floating-input" placeholder=" ">
-                    <label class="floating-label"><i class="bi bi-globe"></i> SNI (Optional)</label>
                 </div>
             </div>
-            <div class="form-group floating-group">
+            <div class="form-group">
+                <label class="floating-label" for="ibCert"><i class="bi bi-file-earmark-lock"></i> Certificate Path (blank = global)</label>
                 <input type="text" id="ibCert" class="floating-input" placeholder=" ">
-                <label class="floating-label"><i class="bi bi-file-earmark-lock"></i> Certificate Path (blank = global)</label>
             </div>
-            <div class="form-group floating-group">
+            <div class="form-group">
+                <label class="floating-label" for="ibKey"><i class="bi bi-key"></i> Key Path (blank = global)</label>
                 <input type="text" id="ibKey" class="floating-input" placeholder=" ">
-                <label class="floating-label"><i class="bi bi-key"></i> Key Path (blank = global)</label>
             </div>
         </div>
         <div class="modal-footer">
             <button class="btn btn-secondary" onclick="closeAllModals()">Cancel</button>
             <button class="btn btn-primary" onclick="saveInbound()"><i class="bi bi-check-lg"></i> Save Inbound</button>
         </div>
-    </div>
+    </dialog>
 
     <!-- Client Modal -->
-    <div class="modal" id="clientModal">
+    <dialog class="modal" id="clientModal" aria-labelledby="clientModalTitle">
         <div class="modal-header">
-            <h3><i class="bi bi-person-plus-fill"></i> Add Client</h3>
-            <button class="modal-close" onclick="closeAllModals()"><i class="bi bi-x-lg"></i></button>
+            <h3 id="clientModalTitle"><i class="bi bi-person-plus-fill"></i> Add Client</h3>
+            <button class="modal-close" aria-label="Close dialog" onclick="closeAllModals()"><i class="bi bi-x-lg"></i></button>
         </div>
         <div class="modal-body">
             <input type="hidden" id="clientInboundId">
-            <div class="form-group floating-group">
+            <div class="form-group">
+                <label class="floating-label" for="clEmail"><i class="bi bi-envelope"></i> Email / Remark</label>
                 <input type="text" id="clEmail" class="floating-input" placeholder=" ">
-                <label class="floating-label"><i class="bi bi-envelope"></i> Email / Remark</label>
             </div>
             <div class="form-row">
-                <div class="form-group flex-1 floating-group">
-                    <input type="number" id="clGB" class="floating-input" placeholder=" " value="0">
-                    <label class="floating-label"><i class="bi bi-speedometer"></i> Traffic (GB, 0=unlimited)</label>
+                <div class="form-group flex-1">
+                    <label class="floating-label" for="clGB"><i class="bi bi-speedometer"></i> Traffic (GB, 0 = unlimited)</label>
+                    <input type="number" id="clGB" required min="0" class="floating-input" placeholder=" " value="0">
                 </div>
-                <div class="form-group flex-1 floating-group">
-                    <input type="number" id="clExpiry" class="floating-input" placeholder=" " value="0">
-                    <label class="floating-label"><i class="bi bi-calendar-x"></i> Expiry (Days, 0=unlimited)</label>
+                <div class="form-group flex-1">
+                    <label class="floating-label" for="clExpiry"><i class="bi bi-calendar-x"></i> Expiry (Days, 0 = unlimited)</label>
+                    <input type="number" id="clExpiry" required min="0" class="floating-input" placeholder=" " value="0">
                 </div>
             </div>
         </div>
@@ -605,26 +573,26 @@
             <button class="btn btn-secondary" onclick="closeAllModals()">Cancel</button>
             <button class="btn btn-primary" onclick="saveClient()"><i class="bi bi-check-lg"></i> Add Client</button>
         </div>
-    </div>
+    </dialog>
 
     <!-- Share Link Modal -->
-    <div class="modal" id="linkModal">
+    <dialog class="modal" id="linkModal" aria-labelledby="linkModalTitle">
         <div class="modal-header">
-            <h3><i class="bi bi-share-fill"></i> Share Link</h3>
-            <button class="modal-close" onclick="closeAllModals()"><i class="bi bi-x-lg"></i></button>
+            <h3 id="linkModalTitle"><i class="bi bi-share-fill"></i> Share Link</h3>
+            <button class="modal-close" aria-label="Close dialog" onclick="closeAllModals()"><i class="bi bi-x-lg"></i></button>
         </div>
         <div class="modal-body result-modal-body">
             <div class="qr-container" id="shareLinkQR"></div>
-            <textarea id="shareLink" class="share-link-box" readonly></textarea>
+            <textarea id="shareLink" aria-label="Share link" class="share-link-box" readonly></textarea>
             <button class="btn btn-primary copy-btn" onclick="copyLink()"><i class="bi bi-clipboard"></i> Copy Link</button>
         </div>
-    </div>
+    </dialog>
 
     <!-- Add Device Modal -->
-    <div class="modal" id="deviceModal">
+    <dialog class="modal" id="deviceModal" aria-labelledby="deviceModalTitle">
         <div class="modal-header accent-header">
-            <h3><i class="bi bi-tv-fill"></i> Pair / Add TV Device</h3>
-            <button class="modal-close" onclick="closeAllModals()"><i class="bi bi-x-lg"></i></button>
+            <h3 id="deviceModalTitle"><i class="bi bi-tv-fill"></i> Pair / Add TV Device</h3>
+            <button class="modal-close" aria-label="Close dialog" onclick="closeAllModals()"><i class="bi bi-x-lg"></i></button>
         </div>
         <div class="modal-body">
             <div style="display:flex;gap:8px;margin-bottom:16px;border-bottom:1px solid var(--border);padding-bottom:10px">
@@ -646,11 +614,11 @@
                 </div>
                 <div id="pairCodeError" style="display:none;background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.3);border-radius:8px;padding:10px 12px;font-size:0.84rem;color:#ef4444;margin-bottom:12px"></div>
                 <div class="form-group">
-                    <label><i class="bi bi-upc-scan"></i> 12-Digit TV Pairing Code</label>
-                    <input type="text" id="pairTvCode" placeholder="e.g. 123 456 789 012" maxlength="18" style="font-size:1.15rem;letter-spacing:2px;font-weight:700">
+                    <label for="pairTvCode"><i class="bi bi-upc-scan"></i> 12-Digit TV Pairing Code</label>
+                    <input type="text" id="pairTvCode" inputmode="numeric" placeholder="e.g. 123 456 789 012" maxlength="18" style="font-size:1.15rem;letter-spacing:2px;font-weight:700">
                 </div>
                 <div class="form-group">
-                    <label><i class="bi bi-tag"></i> Custom Name (Optional)</label>
+                    <label for="pairTvName"><i class="bi bi-tag"></i> Custom Name (Optional)</label>
                     <input type="text" id="pairTvName" placeholder="e.g. Living Room TV (auto-detected if empty)">
                 </div>
             </div>
@@ -658,11 +626,11 @@
             <!-- Method 2: Manual Screen ID -->
             <div id="pairMethodManual" style="display:none">
                 <div class="form-group">
-                    <label><i class="bi bi-tag"></i> Device Name</label>
+                    <label for="manualDeviceName"><i class="bi bi-tag"></i> Device Name</label>
                     <input type="text" id="manualDeviceName" placeholder="e.g. Bedroom TV">
                 </div>
                 <div class="form-group">
-                    <label><i class="bi bi-key"></i> Screen ID</label>
+                    <label for="manualScreenId"><i class="bi bi-key"></i> Screen ID</label>
                     <input type="text" id="manualScreenId" placeholder="e.g. 3b4d0e99050a1e831a25f60dc6a15da8...">
                 </div>
             </div>
@@ -673,1122 +641,8 @@
                 <i class="bi bi-link-45deg"></i> Pair TV
             </button>
         </div>
-    </div>
+    </dialog>
 
-    <!-- Toast -->
-    <div class="toast" id="toast"></div>
-
-    <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
-
-    <script>
-    let currentTab = 'dashboard';
-
-    function generateQR(text, container) {
-        const qr = qrcode(0, 'M'); qr.addData(text); qr.make();
-        container.innerHTML = qr.createSvgTag({cellSize: 4, margin: 4, scalable: true});
-    }
-
-    function timeAgo(dateStr) {
-        if (!dateStr) return '—';
-        const date = new Date(dateStr + (dateStr.includes('Z') ? '' : 'Z'));
-        const diffMs = new Date() - date;
-        const m = Math.floor(diffMs / 60000);
-        if (m < 1) return 'Just now';
-        if (m < 60) return `${m}m ago`;
-        const h = Math.floor(m / 60);
-        if (h < 24) return `${h}h ago`;
-        const d = Math.floor(h / 24);
-        if (d < 30) return `${d}d ago`;
-        return date.toLocaleDateString();
-    }
-
-    function formatBytes(bytes) {
-        if (!bytes || bytes === 0) return '0 B';
-        const k = 1024, sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-        const i = Math.floor(Math.log(bytes) / Math.log(k));
-        return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
-    }
-
-    let logAutoRefreshTimer = null;
-    let logInterval = null;
-    let isbtvLogInterval = null;
-
-    function switchTab(tab) {
-        document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
-        document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
-        document.getElementById('tab-' + tab).classList.add('active');
-        document.querySelector(`[data-tab="${tab}"]`).classList.add('active');
-        document.getElementById('pageTitle').textContent =
-            {dashboard:'Dashboard', inbounds:'Inbounds', speedtest:'Speed Test', logs:'Xray Logs', isbtv:'SponsorBlock TV', ssl:'SSL Certificates', settings:'Settings'}[tab];
-        currentTab = tab;
-
-        // Stop log auto-refresh when leaving logs tab
-        if (tab !== 'logs' && logInterval) { clearInterval(logInterval); logInterval = null; }
-        if (tab !== 'isbtv' && isbtvLogInterval) { clearInterval(isbtvLogInterval); isbtvLogInterval = null; }
-
-        if (tab === 'dashboard') { initChart(); loadStats(); loadVPNStatus(); }
-        if (tab === 'inbounds') loadInbounds();
-        if (tab === 'settings') { loadSettings(); loadSystemInfo(); loadServiceStatus(); }
-        if (tab === 'ssl') loadSSLInfo();
-        if (tab === 'speedtest') loadSpeedtestStatus();
-        if (tab === 'isbtv') loadISBTV();
-        if (tab === 'logs') {
-            loadLogs();
-            // Auto-refresh every 3 seconds
-            logAutoRefreshTimer = setInterval(loadLogs, 3000);
-        }
-    }
-
-    function toggleSidebar() { document.getElementById('sidebar').classList.toggle('open'); }
-
-    function toast(msg, type='success') {
-        const t = document.getElementById('toast');
-        t.innerHTML = `<i class="bi bi-${type === 'success' ? 'check-circle-fill' : 'exclamation-triangle-fill'}"></i> ${msg}`;
-        t.className = 'toast show ' + type;
-        setTimeout(() => t.className = 'toast', 3500);
-    }
-
-    async function api(url, opts={}) {
-        try {
-            const res = await fetch(url, { headers: {'Content-Type': 'application/json'}, ...opts });
-            if (res.status === 401) { window.location = '/login'; return null; }
-            return await res.json();
-        } catch(e) { toast('Network error: ' + e.message, 'error'); return null; }
-    }
-
-    // ─── VPN Toggle ─────────────────────────────────────────────────
-    async function loadVPNStatus() {
-        const data = await api('/api/vpn/status');
-        if (!data?.success) return;
-        const toggle = document.getElementById('vpnToggle');
-        const icon = document.getElementById('vpnIcon');
-        const status = document.getElementById('vpnStatusText');
-        const ipEl = document.getElementById('vpnIP');
-        const card = document.getElementById('vpnCard');
-        const toggleWrap = document.getElementById('vpnToggleWrap');
-
-        // Remove loading state and reveal toggle
-        card.classList.remove('loading');
-        toggleWrap.style.display = 'flex';
-
-        toggle.checked = data.connected;
-        if (data.connected) {
-            card.classList.add('connected');
-            card.classList.remove('disconnected');
-            icon.innerHTML = '<i class="bi bi-shield-fill-check"></i>';
-            status.textContent = 'Connected via Surfshark VPN';
-            status.className = 'vpn-status connected';
-        } else {
-            card.classList.add('disconnected');
-            card.classList.remove('connected');
-            icon.innerHTML = '<i class="bi bi-shield-fill-x"></i>';
-            status.textContent = 'Disconnected — Direct tunnel';
-            status.className = 'vpn-status disconnected';
-        }
-        let ipText = `Tunnel IP: ${data.tunnel_ip || '—'}`;
-        if (data.server_ip && data.connected) ipText += ` | Server: ${data.server_ip}`;
-        if (!data.connected) ipText = `Server IP: ${data.server_ip || '—'}`;
-        if (data.transfer) ipText += ` | ${data.transfer}`;
-        ipEl.textContent = ipText;
-    }
-
-    async function toggleVPN() {
-        const toggle = document.getElementById('vpnToggle');
-        const card = document.getElementById('vpnCard');
-        const status = document.getElementById('vpnStatusText');
-        const toggleWrap = document.getElementById('vpnToggleWrap');
-
-        status.textContent = toggle.checked ? '⏳ Connecting...' : '⏳ Disconnecting...';
-        card.classList.add('toggling');
-        toggleWrap.style.display = 'none';  // Hide toggle during operation
-
-        const res = await api('/api/vpn/toggle', {method:'POST'});
-        card.classList.remove('toggling');
-
-        if (res?.success) {
-            toast(res.msg);
-            // Wait for IP to stabilize, then reload with toggle reveal
-            setTimeout(loadVPNStatus, 3000);
-        } else {
-            toast(res?.msg || 'Failed to toggle VPN', 'error');
-            toggle.checked = !toggle.checked;
-            toggleWrap.style.display = 'flex';  // Re-show on error
-        }
-    }
-
-    // ─── Dashboard ──────────────────────────────────────────────────
-    let trafficChart;
-    const maxDataPoints = 30;
-    const rxData = []; const txData = []; const labels = [];
-    let lastRx = 0; let lastTx = 0; let lastTime = 0;
-
-    function initChart() {
-        if(trafficChart) return;
-        const canvas = document.getElementById('trafficChart');
-        if(!canvas) return;
-        const ctx = canvas.getContext('2d');
-        
-        const gradRx = ctx.createLinearGradient(0, 0, 0, 300);
-        gradRx.addColorStop(0, 'rgba(16,185,129,0.4)');
-        gradRx.addColorStop(1, 'rgba(16,185,129,0.0)');
-        
-        const gradTx = ctx.createLinearGradient(0, 0, 0, 300);
-        gradTx.addColorStop(0, 'rgba(59,130,246,0.4)');
-        gradTx.addColorStop(1, 'rgba(59,130,246,0.0)');
-
-        trafficChart = new Chart(ctx, {
-            type: 'line',
-            data: { labels: labels, datasets: [
-                { label: 'Download (Mbps)', borderColor: '#10b981', backgroundColor: gradRx, borderWidth: 3, tension: 0.45, fill: true, pointRadius: 0, data: rxData },
-                { label: 'Upload (Mbps)', borderColor: '#3b82f6', backgroundColor: gradTx, borderWidth: 3, tension: 0.45, fill: true, pointRadius: 0, data: txData }
-            ]},
-            options: {
-                responsive: true, maintainAspectRatio: false,
-                plugins: { legend: { labels: { color: '#cbd5e1', font: {family: "'Outfit', sans-serif"} } } },
-                scales: {
-                    x: { display: false },
-                    y: { grid: { color: 'rgba(255,255,255,0.03)' }, border: { dash: [4, 4] }, ticks: { color: '#64748b' }, beginAtZero: true }
-                },
-                interaction: { mode: 'index', intersect: false }
-            }
-        });
-    }
-
-    async function loadStats() {
-        const data = await api('/api/stats');
-        if (!data) return;
-        document.getElementById('statUptime').textContent = data.uptime || '—';
-        
-        const cpuPct = Number(data.cpu_pct) || 0;
-        document.getElementById('statCpuPct').textContent = cpuPct + '%';
-        const cpuRing = document.getElementById('cpuRing');
-        if(cpuRing) cpuRing.setAttribute('stroke-dasharray', `${(cpuPct/100)*125.66}, 125.66`);
-        if(cpuRing) cpuRing.setAttribute('stroke', cpuPct > 80 ? '#ef4444' : cpuPct > 50 ? '#f59e0b' : '#10b981');
-
-        const memPct = Number(data.mem_pct) || 0;
-        document.getElementById('statMemPct').textContent = memPct + '%';
-        const memRing = document.getElementById('memRing');
-        if(memRing) memRing.setAttribute('stroke-dasharray', `${(memPct/100)*125.66}, 125.66`);
-        if(memRing) memRing.setAttribute('stroke', memPct > 80 ? '#ef4444' : memPct > 50 ? '#f59e0b' : '#3b82f6');
-        
-        if (data.mem_used && data.mem_total) {
-            document.getElementById('statMemDetail').textContent = `${(data.mem_used/(1024*1024)).toFixed(2)} GB / ${(data.mem_total/(1024*1024)).toFixed(2)} GB`;
-        }
-
-        xrayEl = document.getElementById('statXray');
-        xrayEl.textContent = data.xray_status || '—';
-        xrayEl.className = 'badge ' + (data.xray_status === 'ACTIVE' ? 'badge-green' : 'badge-red');
-        document.getElementById('statIP').textContent = data.public_ip || '—';
-        document.getElementById('statConns').textContent = data.active_connections ?? '—';
-        document.getElementById('statTransfer').textContent = data.wg_transfer || '—';
-        
-        // Traffic Chart Logic
-        if (data.net_rx !== undefined && data.net_tx !== undefined) {
-            const now = Date.now();
-            if (lastTime > 0) {
-                const timeDiff = (now - lastTime) / 1000;
-                const rxSpeed = ((data.net_rx - lastRx) * 8 / 1000000) / timeDiff; // Mbps
-                const txSpeed = ((data.net_tx - lastTx) * 8 / 1000000) / timeDiff; // Mbps
-                
-                labels.push(new Date().toLocaleTimeString());
-                rxData.push(Math.max(0, rxSpeed).toFixed(2));
-                txData.push(Math.max(0, txSpeed).toFixed(2));
-                
-                if (labels.length > maxDataPoints) { labels.shift(); rxData.shift(); txData.shift(); }
-                if (trafficChart) trafficChart.update();
-            }
-            lastRx = data.net_rx; lastTx = data.net_tx; lastTime = now;
-        }
-    }
-
-    // ─── Quick Create ───────────────────────────────────────────────
-    function showQuickCreate() {
-        document.getElementById('qcRemark').value = '';
-        document.getElementById('qcProtocol').value = 'vless';
-        document.getElementById('qcPort').value = '443';
-        document.getElementById('qcTransport').value = 'tcp';
-        document.getElementById('qcSNI').value = 'teams.microsoft.com';
-        document.getElementById('qcEmail').value = '';
-        document.getElementById('qcGB').value = '0';
-        document.getElementById('qcExpiry').value = '0';
-        openModal('quickModal');
-    }
-
-    async function quickCreate() {
-        const btn = document.getElementById('qcBtn');
-        btn.disabled = true; btn.innerHTML = '<i class="bi bi-hourglass-split"></i> Creating...';
-        const body = {
-            remark: document.getElementById('qcRemark').value || undefined,
-            protocol: document.getElementById('qcProtocol').value,
-            port: document.getElementById('qcPort').value,
-            transport: document.getElementById('qcTransport').value,
-            sni: document.getElementById('qcSNI').value,
-            email: document.getElementById('qcEmail').value || undefined,
-            total_gb: document.getElementById('qcGB').value,
-            expiry_days: document.getElementById('qcExpiry').value
-        };
-        const res = await api('/api/quick-create', {method:'POST', body:JSON.stringify(body)});
-        btn.disabled = false; btn.innerHTML = '<i class="bi bi-lightning-charge-fill"></i> Create & Get Link';
-        if (res?.success) {
-            closeAllModals();
-            document.getElementById('resultMsg').textContent = res.msg;
-            document.getElementById('resultLink').value = res.link;
-            generateQR(res.link, document.getElementById('qrContainer'));
-            openModal('resultModal');
-            loadInbounds();
-        } else { toast(res?.msg || 'Error', 'error'); }
-    }
-
-    function copyResultLink() {
-        const el = document.getElementById('resultLink'); el.select();
-        navigator.clipboard.writeText(el.value).then(() => toast('Copied!'));
-    }
-
-    // ─── Inbounds ───────────────────────────────────────────────────
-    async function loadInbounds() {
-        const data = await api('/api/inbounds');
-        if (!data?.success) return;
-        const container = document.getElementById('inboundsList');
-        if (data.inbounds.length === 0) {
-            container.innerHTML = `<div style="text-align:center;padding:3rem;color:var(--text-muted)">
-                <i class="bi bi-lightning-charge" style="font-size:2.5rem;display:block;margin-bottom:0.75rem;opacity:0.4"></i>
-                No inbounds yet. Click <strong>"Quick Create"</strong> to get started!</div>`;
-            return;
-        }
-        container.innerHTML = data.inbounds.map(ib => `
-            <div class="inbound-card">
-                <div class="inbound-header" onclick="this.parentElement.querySelector('.inbound-body').classList.toggle('collapsed')">
-                    <div class="inbound-meta">
-                        <div class="inbound-name">
-                            <span class="status-dot ${ib.enable ? 'active' : 'inactive'}"></span>
-                            ${ib.remark}
-                            <span class="badge badge-${ib.protocol}">${ib.protocol.toUpperCase()}</span>
-                            <span class="badge badge-${ib.protocol}" style="opacity:0.7">${(ib.transport || 'tcp').toUpperCase()}</span>
-                        </div>
-                        <div class="inbound-details">
-                            <span><i class="bi bi-ethernet"></i> :${ib.port}</span>
-                            ${ib.sni ? `<span><i class="bi bi-globe2"></i> ${ib.sni}</span>` : ''}
-                            <span><i class="bi bi-people-fill"></i> ${ib.client_count} clients</span>
-                            <span><i class="bi bi-clock"></i> ${timeAgo(ib.created_at)}</span>
-                        </div>
-                    </div>
-                    <div class="inbound-actions" onclick="event.stopPropagation()">
-                        <button class="btn btn-xs btn-secondary" title="Add Client" onclick="showAddClient(${ib.id})"><i class="bi bi-person-plus-fill"></i></button>
-                        <button class="btn btn-xs btn-secondary" title="Edit" onclick="editInbound(${ib.id})"><i class="bi bi-pencil-square"></i></button>
-                        <button class="btn btn-xs btn-danger" title="Delete" onclick="deleteInbound(${ib.id}, '${ib.remark}')"><i class="bi bi-trash3-fill"></i></button>
-                    </div>
-                </div>
-                <div class="inbound-body">
-                    ${ib.clients.length > 0 ? ib.clients.map(c => `
-                        <div class="client-row ${c.enable ? '' : 'disabled-row'}">
-                            <div class="client-info">
-                                <div class="client-email"><span class="status-dot ${c.enable ? 'active' : 'inactive'}"></span> ${c.email}</div>
-                                <div class="client-meta">
-                                    <span>↑ ${formatBytes(c.upload)}</span>
-                                    <span>↓ ${formatBytes(c.download)}</span>
-                                    <span>${timeAgo(c.created_at)}</span>
-                                    ${c.expiry_time > 0 ? `<span>⏰ ${new Date(c.expiry_time).toLocaleDateString()}</span>` : ''}
-                                </div>
-                            </div>
-                            <div class="client-actions">
-                                <button class="btn btn-xs btn-secondary" onclick="getShareLink(${c.id})" title="QR & Link"><i class="bi bi-qr-code"></i></button>
-                                <button class="btn btn-xs btn-secondary" onclick="copyClientLink(${c.id})" title="Copy Link"><i class="bi bi-clipboard"></i></button>
-                                <button class="btn btn-xs btn-secondary" onclick="toggleClient(${c.id})" title="Toggle"><i class="bi bi-${c.enable ? 'pause-circle' : 'play-circle'}"></i></button>
-                                <button class="btn btn-xs btn-danger" onclick="deleteClient(${c.id}, '${c.email}')"><i class="bi bi-trash3"></i></button>
-                            </div>
-                        </div>
-                    `).join('') : `<div style="padding:1rem 0;color:var(--text-muted);font-size:0.82rem"><i class="bi bi-person-plus" style="margin-right:6px"></i>No clients yet</div>`}
-                </div>
-            </div>
-        `).join('');
-    }
-
-    // ─── Inbound CRUD ───────────────────────────────────────────────
-    function showCreateInbound() {
-        document.getElementById('editInboundId').value = '';
-        document.getElementById('modalTitle').innerHTML = '<i class="bi bi-plus-circle"></i> New Inbound';
-        document.getElementById('ibRemark').value = '';
-        document.getElementById('ibProtocol').value = 'vless';
-        document.getElementById('ibPort').value = '443';
-        document.getElementById('ibTransport').value = 'tcp';
-        document.getElementById('ibSNI').value = 'teams.microsoft.com';
-        document.getElementById('ibCert').value = '';
-        document.getElementById('ibKey').value = '';
-        openModal('inboundModal');
-    }
-
-    async function editInbound(id) {
-        const data = await api('/api/inbounds');
-        if (!data) return;
-        const ib = data.inbounds.find(i => i.id === id);
-        if (!ib) return;
-        document.getElementById('editInboundId').value = id;
-        document.getElementById('modalTitle').innerHTML = '<i class="bi bi-pencil-square"></i> Edit Inbound';
-        document.getElementById('ibRemark').value = ib.remark;
-        document.getElementById('ibProtocol').value = ib.protocol;
-        document.getElementById('ibPort').value = ib.port;
-        document.getElementById('ibTransport').value = ib.transport || 'tcp';
-        document.getElementById('ibSNI').value = ib.sni;
-        document.getElementById('ibCert').value = ib.cert_path;
-        document.getElementById('ibKey').value = ib.key_path;
-        openModal('inboundModal');
-    }
-
-    async function saveInbound() {
-        const id = document.getElementById('editInboundId').value;
-        const body = {
-            remark: document.getElementById('ibRemark').value,
-            protocol: document.getElementById('ibProtocol').value,
-            port: document.getElementById('ibPort').value,
-            transport: document.getElementById('ibTransport').value,
-            sni: document.getElementById('ibSNI').value,
-            cert_path: document.getElementById('ibCert').value,
-            key_path: document.getElementById('ibKey').value,
-            enable: 1
-        };
-        const res = id
-            ? await api(`/api/inbounds/${id}`, {method:'PUT', body:JSON.stringify(body)})
-            : await api('/api/inbounds', {method:'POST', body:JSON.stringify(body)});
-        if (res?.success) { toast(res.msg); closeAllModals(); loadInbounds(); }
-        else { toast(res?.msg || 'Error', 'error'); }
-    }
-
-    async function deleteInbound(id, name) {
-        if (!confirm(`Delete inbound "${name}" and all its clients?`)) return;
-        const res = await api(`/api/inbounds/${id}`, {method:'DELETE'});
-        if (res?.success) { toast('Deleted'); loadInbounds(); }
-    }
-
-    function showAddClient(inboundId) {
-        document.getElementById('clientInboundId').value = inboundId;
-        document.getElementById('clEmail').value = '';
-        document.getElementById('clGB').value = '0';
-        document.getElementById('clExpiry').value = '0';
-        openModal('clientModal');
-    }
-
-    async function saveClient() {
-        const body = {
-            inbound_id: document.getElementById('clientInboundId').value,
-            email: document.getElementById('clEmail').value,
-            total_gb: document.getElementById('clGB').value,
-            expiry_days: document.getElementById('clExpiry').value
-        };
-        const res = await api('/api/clients', {method:'POST', body:JSON.stringify(body)});
-        if (res?.success) { toast('Client added'); closeAllModals(); loadInbounds(); }
-        else { toast(res?.msg || 'Error', 'error'); }
-    }
-
-    async function deleteClient(id, email) {
-        if (!confirm(`Delete client "${email}"?`)) return;
-        const res = await api(`/api/clients/${id}`, {method:'DELETE'});
-        if (res?.success) { toast('Client deleted'); loadInbounds(); }
-    }
-
-    async function toggleClient(id) {
-        const res = await api(`/api/clients/${id}/toggle`, {method:'POST'});
-        if (res?.success) loadInbounds();
-    }
-
-    async function getShareLink(clientId) {
-        const res = await api(`/api/clients/${clientId}/link`);
-        if (res?.success) {
-            document.getElementById('shareLink').value = res.link;
-            generateQR(res.link, document.getElementById('shareLinkQR'));
-            openModal('linkModal');
-        } else { toast(res?.msg || 'Error', 'error'); }
-    }
-
-    function copyLink() {
-        const el = document.getElementById('shareLink'); el.select();
-        navigator.clipboard.writeText(el.value).then(() => toast('Link copied!'));
-    }
-
-    async function copyClientLink(clientId) {
-        const res = await api(`/api/clients/${clientId}/link`);
-        if (res?.success) {
-            navigator.clipboard.writeText(res.link).then(() => toast('Link copied!'));
-        }
-    }
-
-    // ─── Speedtest ──────────────────────────────────────────────────
-    let speedtestPoller = null;
-
-    async function runSpeedtest() {
-        const btn = document.getElementById('speedtestBtn');
-        btn.disabled = true; btn.innerHTML = '<i class="bi bi-hourglass-split"></i> Testing...';
-        document.getElementById('speedtestHint').textContent = 'Running... 15-30 seconds';
-        document.getElementById('speedtestResults').style.display = 'none';
-        document.getElementById('gaugeValue').textContent = '...';
-        const circle = document.getElementById('gaugeCircle');
-        circle.style.transition = 'stroke-dashoffset 15s linear';
-        circle.style.strokeDashoffset = '134';
-        const res = await api('/api/speedtest', {method:'POST'});
-        if (!res?.success) { toast(res?.msg || 'Failed', 'error'); btn.disabled = false; btn.innerHTML = '<i class="bi bi-play-fill"></i> Run Speed Test'; return; }
-        speedtestPoller = setInterval(async () => {
-            const st = await api('/api/speedtest/status');
-            if (!st?.running && st?.result) { clearInterval(speedtestPoller); displaySpeedtestResults(st.result); btn.disabled = false; btn.innerHTML = '<i class="bi bi-play-fill"></i> Run Again'; }
-        }, 2000);
-    }
-
-    function displaySpeedtestResults(result) {
-        const circle = document.getElementById('gaugeCircle');
-        circle.style.transition = 'stroke-dashoffset 1s ease';
-        if (result.status === 'completed') {
-            const pct = Math.min(result.download_mbps / 100, 1);
-            circle.style.strokeDashoffset = 534 - (534 * pct);
-            document.getElementById('gaugeValue').textContent = result.download_mbps;
-            document.getElementById('dlSpeed').textContent = result.download_mbps;
-            document.getElementById('ulSpeed').textContent = result.upload_mbps;
-            document.getElementById('pingValue').textContent = result.ping_ms >= 0 ? result.ping_ms.toFixed(1) : '—';
-            document.getElementById('speedtestResults').style.display = 'grid';
-            document.getElementById('speedtestHint').textContent = 'Test completed!';
-        } else {
-            document.getElementById('gaugeValue').textContent = '!';
-            document.getElementById('speedtestHint').textContent = 'Failed: ' + (result.error || 'Unknown');
-            circle.style.strokeDashoffset = '534';
-        }
-    }
-
-    async function loadSpeedtestStatus() {
-        const st = await api('/api/speedtest/status');
-        if (st?.result?.status === 'completed') { displaySpeedtestResults(st.result); document.getElementById('speedtestBtn').innerHTML = '<i class="bi bi-play-fill"></i> Run Again'; }
-    }
-
-    // ─── Logs ───────────────────────────────────────────────────────
-    let _logRawContent = '';
-    let _logPaused = false;
-
-    async function loadLogs() {
-        if (_logPaused) return;
-        const logType = document.getElementById('logType').value;
-        const res = await api(`/api/xray/logs?type=${logType}&lines=150`);
-        if (res?.success) {
-            _logRawContent = res.logs || 'No logs available';
-            filterLogs();
-        }
-    }
-
-    function filterLogs() {
-        const search = (document.getElementById('logSearch')?.value || '').toLowerCase();
-        const content = document.getElementById('logContent');
-        const viewer = document.getElementById('logViewer');
-        const wasAtBottom = viewer.scrollTop + viewer.clientHeight >= viewer.scrollHeight - 50;
-        if (search) {
-            const lines = _logRawContent.split('\n').filter(l => l.toLowerCase().includes(search));
-            content.textContent = lines.join('\n') || 'No matching logs';
-        } else {
-            content.textContent = _logRawContent;
-        }
-        if (wasAtBottom) viewer.scrollTop = viewer.scrollHeight;
-    }
-
-    function toggleLogPause() {
-        _logPaused = !_logPaused;
-        const icon = document.getElementById('logPauseIcon');
-        const indicator = document.getElementById('liveIndicator');
-        const text = document.getElementById('liveText');
-        if (_logPaused) {
-            icon.className = 'bi bi-play-fill';
-            indicator.className = 'live-indicator paused';
-            text.textContent = 'Paused';
-        } else {
-            icon.className = 'bi bi-pause-fill';
-            indicator.className = 'live-indicator active';
-            text.textContent = 'Live';
-            loadLogs();
-        }
-    }
-
-    // ─── Browser Ping ───────────────────────────────────────────────
-    async function measurePing() {
-        try {
-            const start = performance.now();
-            await fetch('/api/ping', {cache: 'no-store'});
-            return Math.round(performance.now() - start);
-        } catch { return -1; }
-    }
-
-    // ─── SSL ────────────────────────────────────────────────────────
-    async function loadSSLInfo() {
-        const data = await api('/api/settings');
-        if (!data?.success) return;
-        const s = data.settings;
-        document.getElementById('sslDomain').value = s.panel_domain || '';
-        const info = document.getElementById('certInfo');
-        if (s.panel_cert) {
-            info.innerHTML = `<div class="cert-detail"><i class="bi bi-globe2"></i> <strong>Domain:</strong> ${s.panel_domain}</div><div class="cert-detail"><i class="bi bi-file-earmark-lock"></i> <strong>Cert:</strong> ${s.panel_cert}</div><div class="cert-detail"><i class="bi bi-key"></i> <strong>Key:</strong> ${s.panel_key}</div>`;
-        } else { info.innerHTML = '<p class="card-desc"><i class="bi bi-info-circle"></i> No certificate configured yet</p>'; }
-    }
-
-    async function obtainSSL() {
-        const domain = document.getElementById('sslDomain').value.trim();
-        if (!domain) { toast('Enter a domain', 'error'); return; }
-        const btn = document.getElementById('sslBtn');
-        btn.disabled = true; btn.innerHTML = '<i class="bi bi-hourglass-split"></i> Obtaining...';
-        const res = await api('/api/ssl/obtain', {method:'POST', body:JSON.stringify({domain})});
-        btn.disabled = false; btn.innerHTML = '<i class="bi bi-download"></i> Obtain Certificate';
-        const box = document.getElementById('sslResult'); box.style.display = 'block';
-        if (res?.success) { box.className = 'result-box success'; box.innerHTML = `<i class="bi bi-check-circle-fill"></i> ${res.msg}`; loadSSLInfo(); }
-        else { box.className = 'result-box error'; box.innerHTML = `<i class="bi bi-x-circle-fill"></i> ${res?.msg || 'Failed'}`; }
-    }
-
-    // ─── Settings ───────────────────────────────────────────────────
-    async function loadSettings() {
-        const data = await api('/api/settings');
-        if (!data?.success) return;
-        document.getElementById('setPanelPort').value = data.settings.panel_port || '8443';
-        document.getElementById('setDns').value = data.settings.xray_dns || '1.1.1.1,8.8.8.8';
-        document.getElementById('setStrategy').value = data.settings.domain_strategy || 'IPIfNonMatch';
-    }
-
-    async function saveSettings() {
-        const body = { panel_port: document.getElementById('setPanelPort').value, xray_dns: document.getElementById('setDns').value, domain_strategy: document.getElementById('setStrategy').value };
-        const res = await api('/api/settings', {method:'POST', body:JSON.stringify(body)});
-        if (res?.success) toast('Settings saved');
-    }
-
-    async function changePassword() {
-        const pw = document.getElementById('newPassword').value;
-        if (!pw || pw.length < 4) { toast('Password too short', 'error'); return; }
-        const res = await api('/api/password', {method:'POST', body:JSON.stringify({password: pw})});
-        if (res?.success) { toast('Password changed'); document.getElementById('newPassword').value = ''; }
-    }
-
-    async function restartXray() {
-        const res = await api('/api/xray/restart', {method:'POST'});
-        if (res?.success) { toast('Xray restarted'); loadServiceStatus(); }
-        else toast(res?.msg || 'Failed', 'error');
-    }
-
-    async function restartServer() {
-        if (!confirm('⚠️ Are you sure you want to restart the server?\n\nAll connections will be dropped temporarily.\nThe panel will be unavailable for 30-60 seconds.')) return;
-        const btn = document.getElementById('serverRestartBtn');
-        btn.disabled = true;
-        btn.innerHTML = '<i class="bi bi-hourglass-split"></i> Restarting...';
-        const res = await api('/api/server/restart', {method:'POST'});
-        if (res?.success) {
-            toast(res.msg);
-            // Show countdown overlay
-            const overlay = document.createElement('div');
-            overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.85);z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;font-family:inherit';
-            let countdown = 45;
-            overlay.innerHTML = `<i class="bi bi-arrow-clockwise" style="font-size:3rem;animation:spin 1s linear infinite"></i><h2 style="margin:1rem 0 0.5rem">Server Restarting</h2><p id="rebootCountdown">Reconnecting in ${countdown}s...</p>`;
-            document.body.appendChild(overlay);
-            const timer = setInterval(() => {
-                countdown--;
-                const el = document.getElementById('rebootCountdown');
-                if (el) el.textContent = `Reconnecting in ${countdown}s...`;
-                if (countdown <= 0) {
-                    clearInterval(timer);
-                    location.reload();
-                }
-            }, 1000);
-        } else { toast(res?.msg || 'Failed', 'error'); btn.disabled = false; btn.innerHTML = '<i class="bi bi-power"></i> Restart Server'; }
-    }
-
-    async function loadServiceStatus() {
-        const res = await api('/api/server/services');
-        if (!res?.success) return;
-        const container = document.getElementById('serviceStatus');
-        if (!container) return;
-        const svcNames = {'ceylonproxy-panel': 'VPN Panel', 'xray': 'Xray Core', 'wg-quick@wg0': 'WireGuard'};
-        container.innerHTML = Object.entries(res.services).map(([svc, status]) => `
-            <div style="display:flex;align-items:center;gap:8px;font-size:0.85rem">
-                <span class="status-dot ${status === 'active' ? 'active' : 'inactive'}"></span>
-                <span style="font-weight:600">${svcNames[svc] || svc}</span>
-                <span style="color:${status === 'active' ? 'var(--green)' : 'var(--red)'};margin-left:auto;font-size:0.78rem">${status.toUpperCase()}</span>
-            </div>
-        `).join('');
-    }
-
-    async function loadSystemInfo() {
-        const res = await api('/api/system/info');
-        if (!res?.success) return;
-        const i = res.info;
-        document.getElementById('sysInfoGrid').innerHTML = `
-            <div class="sys-info-row"><span class="sys-info-label">OS</span><span class="sys-info-value">${i.os || '—'}</span></div>
-            <div class="sys-info-row"><span class="sys-info-label">Kernel</span><span class="sys-info-value">${i.kernel || '—'}</span></div>
-            <div class="sys-info-row"><span class="sys-info-label">Hostname</span><span class="sys-info-value">${i.hostname || '—'}</span></div>
-            <div class="sys-info-row"><span class="sys-info-label">Disk</span><span class="sys-info-value">${i.disk_used || '—'} / ${i.disk_total || '—'} (${i.disk_pct || '—'})</span></div>
-            <div class="sys-info-row"><span class="sys-info-label">Xray</span><span class="sys-info-value">${i.xray_version || '—'}</span></div>
-        `;
-        // Also update dashboard disk card
-        if (i.disk_pct) {
-            const pct = parseFloat(i.disk_pct) || 0;
-            document.getElementById('statDiskPct').textContent = pct + '%';
-            const diskRing = document.getElementById('diskRing');
-            if(diskRing) diskRing.setAttribute('stroke-dasharray', `${(pct/100)*125.66}, 125.66`);
-            if(diskRing) diskRing.setAttribute('stroke', pct > 80 ? '#ef4444' : pct > 60 ? '#f59e0b' : '#06b6d4');
-            document.getElementById('statDiskDetail').textContent = `${i.disk_used} / ${i.disk_total}`;
-            document.getElementById('diskBar').style.background = pct > 80 ? '#ef4444' : pct > 60 ? '#f59e0b' : '#06b6d4';
-        }
-    }
-
-    // ─── Modals ─────────────────────────────────────────────────────
-    function openModal(id) { document.getElementById('modalOverlay').classList.add('show'); document.getElementById(id).classList.add('show'); }
-    function closeAllModals() { document.getElementById('modalOverlay').classList.remove('show'); document.querySelectorAll('.modal').forEach(m => m.classList.remove('show')); }
-
-    // ─── Init ───────────────────────────────────────────────────────
-    loadStats();
-    loadVPNStatus();
-    loadSystemInfo();
-    // Measure initial ping
-    measurePing().then(ms => {
-        if (ms > 0) {
-            const cls = ms < 100 ? 'good' : ms < 250 ? 'fair' : 'poor';
-            const badge = document.createElement('span');
-            badge.className = `latency-badge ${cls}`;
-            badge.innerHTML = `<i class="bi bi-wifi"></i> ${ms}ms`;
-            document.getElementById('vpnStatusText')?.after(badge);
-        }
-    });
-    setInterval(() => { if (currentTab === 'dashboard') { loadStats(); loadVPNStatus(); } }, 10000);
-
-    // ─── iSponsorBlockTV ─────────────────────────────────────────────────────
-    const ISBTV_CATS = [
-        { id: 'sponsor',          label: 'Sponsor',       color: '#10b981' },
-        { id: 'selfpromo',        label: 'Self Promo',    color: '#f59e0b' },
-        { id: 'interaction',      label: 'Interaction',   color: '#3b82f6' },
-        { id: 'intro',            label: 'Intro',         color: '#8b5cf6' },
-        { id: 'outro',            label: 'Outro',         color: '#ec4899' },
-        { id: 'preview',          label: 'Preview',       color: '#06b6d4' },
-        { id: 'filler',           label: 'Filler',        color: '#6b7280' },
-        { id: 'music_offtopic',   label: 'Music OffTopic',color: '#ef4444' },
-        { id: 'exclusive_access', label: 'Excl. Access',  color: '#f97316' },
-        { id: 'hook',             label: 'Hook',          color: '#a855f7' },
-    ];
-
-    let isbtvConfig = {};
-    let isbtvLogsPaused = false;
-    let isbtvRawLogs = [];
-
-    function loadISBTV() {
-        fetch('/api/isbtv/status')
-            .then(r => r.json())
-            .then(data => {
-                if (!data.success) return;
-
-                // Service badge
-                const badge = document.getElementById('isbtvServiceBadge');
-                const icon  = document.getElementById('isbtvStatusIcon');
-                const notInstalled = document.getElementById('isbtvNotInstalled');
-                const statsWrap = document.getElementById('isbtvStatsWrap');
-                
-                if (data.service === 'unknown') {
-                    badge.textContent = 'Not Installed';
-                    badge.className = 'badge';
-                    badge.style.background = '#6b7280';
-                    icon.style.color = '#6b7280';
-                    notInstalled.style.display = 'block';
-                    statsWrap.style.display = 'none';
-                    document.getElementById('isbtvStartBtn').disabled = true;
-                    document.getElementById('isbtvRestartBtn').disabled = true;
-                    document.getElementById('isbtvStopBtn').disabled = true;
-                } else {
-                    notInstalled.style.display = 'none';
-                    statsWrap.style.display = 'block';
-                    document.getElementById('isbtvStartBtn').disabled = false;
-                    document.getElementById('isbtvRestartBtn').disabled = false;
-                    document.getElementById('isbtvStopBtn').disabled = false;
-                    
-                    if (data.running) {
-                        badge.textContent = '● Running';
-                        badge.className = 'badge badge-green';
-                        icon.style.color = '#10b981';
-                    } else {
-                        badge.textContent = '○ Stopped';
-                        badge.className = 'badge';
-                        badge.style.background = '#ef4444';
-                        icon.style.color = '#ef4444';
-                    }
-                }
-
-                // Devices
-                const devs = data.devices || [];
-                const devLabel = document.getElementById('isbtvDevicesLabel');
-                devLabel.textContent = devs.length
-                    ? `${devs.length} device${devs.length > 1 ? 's' : ''} connected: ${devs.map(d => d.name || 'YouTube on TV').join(', ')}`
-                    : 'No devices configured — click Add / Pair TV below';
-                renderISBTVDevices(devs);
-
-                // Skip stats
-                const stats = data.stats || {};
-                document.getElementById('isbtvTotalSkipped').textContent = stats.total_skipped ?? 0;
-                const byTypeEl = document.getElementById('isbtvByType');
-                const byType = stats.by_type || {};
-                const catKeys = Object.keys(byType);
-                if (catKeys.length) {
-                    byTypeEl.innerHTML = catKeys.map(k => {
-                        const cat = ISBTV_CATS.find(c => c.id === k);
-                        const color = cat ? cat.color : '#6b7280';
-                        return `<span class="badge" style="background:${color}22;color:${color};border:1px solid ${color}44">${cat ? cat.label : k}: ${byType[k]}</span>`;
-                    }).join('');
-                } else {
-                    byTypeEl.innerHTML = '<span style="color:var(--muted);font-size:0.8rem">No skips recorded yet</span>';
-                }
-
-                // Config
-                isbtvConfig = data.config || {};
-                renderISBTVCategories(data.skip_categories || []);
-                document.getElementById('isbtvMuteAds').checked = !!data.mute_ads;
-                document.getElementById('isbtvSkipAds').checked  = !!data.skip_ads;
-            })
-            .catch(() => {});
-
-        // Start log polling
-        loadISBTVLogs();
-        if (!isbtvLogInterval) {
-            isbtvLogInterval = setInterval(() => {
-                if (!isbtvLogsPaused && currentTab === 'isbtv') loadISBTVLogs();
-            }, 3000);
-        }
-    }
-
-    function renderISBTVDevices(devices) {
-        const list = document.getElementById('isbtvDevicesList');
-        if (!list) return;
-        if (!devices || devices.length === 0) {
-            list.innerHTML = `
-                <div style="text-align:center;padding:24px 16px;background:var(--bg-card);border:1px dashed var(--border);border-radius:10px">
-                    <i class="bi bi-tv" style="font-size:2rem;color:var(--muted);margin-bottom:8px;display:inline-block"></i>
-                    <div style="font-size:0.9rem;font-weight:600;color:var(--text);margin-bottom:4px">No TV Devices Paired</div>
-                    <div style="font-size:0.8rem;color:var(--muted);margin-bottom:14px">Link your TV using a 12-digit code from the YouTube app on your TV</div>
-                    <button class="btn btn-accent btn-sm" onclick="showAddDeviceModal()">
-                        <i class="bi bi-plus-lg"></i> Pair Your First TV
-                    </button>
-                </div>`;
-            return;
-        }
-
-        list.innerHTML = devices.map(dev => {
-            const sid = dev.screen_id || '';
-            const shortSid = sid.length > 24 ? sid.substring(0, 12) + '...' + sid.substring(sid.length - 8) : sid;
-            const name = dev.name || 'YouTube on TV';
-            return `
-                <div class="device-card-modern">
-                    <div style="display:flex;align-items:center;gap:12px;min-width:200px">
-                        <div style="width:40px;height:40px;border-radius:8px;background:rgba(124,58,237,0.15);color:var(--accent);display:flex;align-items:center;justify-content:center;font-size:1.25rem">
-                            <i class="bi bi-tv-fill"></i>
-                        </div>
-                        <div>
-                            <div style="font-size:0.95rem;font-weight:600;color:var(--text)">${escHtml(name)}</div>
-                            <div style="font-size:0.75rem;color:var(--muted);font-family:monospace" title="${escHtml(sid)}">ID: ${escHtml(shortSid)}</div>
-                        </div>
-                    </div>
-                    <div style="display:flex;gap:6px">
-                        <button class="btn btn-xs btn-secondary" onclick="renameISBTVDevice('${encodeURIComponent(sid)}', '${escHtml(name)}')" title="Rename Device">
-                            <i class="bi bi-pencil-fill"></i> Rename
-                        </button>
-                        <button class="btn btn-xs btn-danger" onclick="deleteISBTVDevice('${encodeURIComponent(sid)}', '${escHtml(name)}')" title="Remove Device">
-                            <i class="bi bi-trash3-fill"></i> Remove
-                        </button>
-                    </div>
-                </div>`;
-        }).join('');
-    }
-
-    let currentPairMethod = 'code';
-
-    function showAddDeviceModal() {
-        document.getElementById('pairTvCode').value = '';
-        document.getElementById('pairTvName').value = '';
-        document.getElementById('manualDeviceName').value = '';
-        document.getElementById('manualScreenId').value = '';
-        switchPairMethod('code');
-        openModal('deviceModal');
-    }
-
-    function switchPairMethod(method) {
-        currentPairMethod = method;
-        const codeTab = document.getElementById('pairTabCodeBtn');
-        const manualTab = document.getElementById('pairTabManualBtn');
-        const codeSection = document.getElementById('pairMethodCode');
-        const manualSection = document.getElementById('pairMethodManual');
-        const submitBtn = document.getElementById('submitDeviceBtn');
-
-        if (method === 'code') {
-            codeTab.classList.add('active');
-            manualTab.classList.remove('active');
-            codeSection.style.display = 'block';
-            manualSection.style.display = 'none';
-            submitBtn.innerHTML = '<i class="bi bi-link-45deg"></i> Pair TV';
-        } else {
-            manualTab.classList.add('active');
-            codeTab.classList.remove('active');
-            manualSection.style.display = 'block';
-            codeSection.style.display = 'none';
-            submitBtn.innerHTML = '<i class="bi bi-plus-lg"></i> Add Device';
-        }
-    }
-
-    function submitDeviceAction() {
-        if (currentPairMethod === 'code') {
-            submitPairCode();
-        } else {
-            submitManualDevice();
-        }
-    }
-
-    function submitPairCode() {
-        const codeInput = document.getElementById('pairTvCode');
-        const nameInput = document.getElementById('pairTvName');
-        const pairing_code = codeInput.value.trim().replace(/[\s\-]/g, '');
-        const name = nameInput.value.trim();
-
-        if (!pairing_code || pairing_code.length < 9) {
-            toast('Please enter the 12-digit TV pairing code');
-            codeInput.focus();
-            return;
-        }
-
-        const btn = document.getElementById('submitDeviceBtn');
-        const errEl = document.getElementById('pairCodeError');
-        btn.disabled = true;
-        btn.innerHTML = '<i class="bi bi-hourglass-split"></i> Pairing with YouTube...';
-        errEl.style.display = 'none';
-
-        fetch('/api/isbtv/devices/pair-code', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({pairing_code, name})
-        })
-        .then(r => r.json())
-        .then(data => {
-            if (data.success) {
-                toast('✅ ' + (data.msg || 'Device paired successfully!'));
-                closeAllModals();
-                setTimeout(loadISBTV, 800);
-            } else {
-                errEl.textContent = '⚠️ ' + (data.msg || 'Pairing failed.');
-                errEl.style.display = 'block';
-                toast('Pairing failed: ' + data.msg, 'error');
-            }
-        })
-        .catch(err => {
-            errEl.textContent = '⚠️ Network error — is the panel reachable?';
-            errEl.style.display = 'block';
-            toast('Request failed: ' + err.message, 'error');
-        })
-        .finally(() => {
-            btn.disabled = false;
-            btn.innerHTML = '<i class="bi bi-link-45deg"></i> Pair TV';
-        });
-    }
-
-    function submitManualDevice() {
-        const nameInput = document.getElementById('manualDeviceName');
-        const sidInput = document.getElementById('manualScreenId');
-        const name = nameInput.value.trim() || 'YouTube on TV';
-        const screen_id = sidInput.value.trim();
-
-        if (!screen_id) {
-            toast('Please enter the Screen ID');
-            sidInput.focus();
-            return;
-        }
-
-        const btn = document.getElementById('submitDeviceBtn');
-        btn.disabled = true;
-        btn.innerHTML = '<i class="bi bi-hourglass-split"></i> Saving...';
-
-        fetch('/api/isbtv/devices', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({name, screen_id})
-        })
-        .then(r => r.json())
-        .then(data => {
-            if (data.success) {
-                toast(data.msg);
-                closeAllModals();
-                loadISBTV();
-            } else {
-                toast('Failed: ' + data.msg);
-            }
-        })
-        .catch(() => toast('Request failed'))
-        .finally(() => {
-            btn.disabled = false;
-            btn.innerHTML = '<i class="bi bi-plus-lg"></i> Add Device';
-        });
-    }
-
-    function deleteISBTVDevice(encodedSid, name) {
-        if (!confirm(`Are you sure you want to remove "${name}" from iSponsorBlockTV?\n\nSponsor-skipping will stop for this TV.`)) {
-            return;
-        }
-        fetch(`/api/isbtv/devices/${encodedSid}`, { method: 'DELETE' })
-            .then(r => r.json())
-            .then(data => {
-                if (data.success) {
-                    toast('Device removed');
-                    loadISBTV();
-                } else {
-                    toast('Failed: ' + data.msg);
-                }
-            })
-            .catch(() => toast('Request failed'));
-    }
-
-    function renameISBTVDevice(encodedSid, currentName) {
-        const newName = prompt(`Enter new name for device:`, currentName);
-        if (!newName || newName.trim() === currentName) return;
-
-        fetch(`/api/isbtv/devices/${encodedSid}`, {
-            method: 'PUT',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({name: newName.trim()})
-        })
-        .then(r => r.json())
-        .then(data => {
-            if (data.success) {
-                toast('Device renamed');
-                loadISBTV();
-            } else {
-                toast('Failed: ' + data.msg);
-            }
-        })
-        .catch(() => toast('Request failed'));
-    }
-
-    function renderISBTVCategories(active) {
-        const el = document.getElementById('isbtvCategories');
-        el.innerHTML = ISBTV_CATS.map(cat => {
-            const checked = active.includes(cat.id) ? 'checked' : '';
-            return `<label style="display:flex;align-items:center;gap:6px;cursor:pointer;
-                        background:${checked ? cat.color + '22' : 'var(--bg-card)'};
-                        border:1px solid ${checked ? cat.color + '66' : 'var(--border)'};
-                        border-radius:6px;padding:5px 10px;font-size:0.8rem;transition:all .2s">
-                        <input type="checkbox" class="isbtv-cat-cb" value="${cat.id}" ${checked}
-                            style="accent-color:${cat.color}" onchange="onISBTVCatChange(this,'${cat.color}')">
-                        <span style="color:${checked ? cat.color : 'var(--text)'}">${cat.label}</span>
-                    </label>`;
-        }).join('');
-    }
-
-    function onISBTVCatChange(cb, color) {
-        const label = cb.closest('label');
-        if (cb.checked) {
-            label.style.background = color + '22';
-            label.style.border = `1px solid ${color}66`;
-            label.querySelector('span').style.color = color;
-        } else {
-            label.style.background = 'var(--bg-card)';
-            label.style.border = '1px solid var(--border)';
-            label.querySelector('span').style.color = 'var(--text)';
-        }
-    }
-
-    function isbtvControl(action) {
-        const btn = document.getElementById(`isbtv${action.charAt(0).toUpperCase()+action.slice(1)}Btn`);
-        if (btn) { btn.disabled = true; btn.innerHTML = `<i class="bi bi-hourglass-split"></i>`; }
-        fetch('/api/isbtv/control', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({action})
-        })
-        .then(r => r.json())
-        .then(data => {
-            toast(data.msg || (data.success ? 'Done' : 'Failed'));
-            setTimeout(loadISBTV, 800);
-        })
-        .catch(() => toast('Request failed'))
-        .finally(() => {
-            if (btn) { btn.disabled = false; btn.innerHTML = `<i class="bi bi-${action==='start'?'play':'action'==='stop'?'stop':'arrow-clockwise'}-fill"></i> ${action.charAt(0).toUpperCase()+action.slice(1)}`; }
-            if (action === 'start') { btn.innerHTML = '<i class="bi bi-play-fill"></i> Start'; }
-            else if (action === 'stop') { btn.innerHTML = '<i class="bi bi-stop-fill"></i> Stop'; }
-            else { btn.innerHTML = '<i class="bi bi-arrow-clockwise"></i> Restart'; }
-        });
-    }
-
-    function saveISBTVConfig() {
-        const saveBtn = document.getElementById('isbtvSaveBtn');
-        saveBtn.disabled = true;
-        saveBtn.innerHTML = '<i class="bi bi-hourglass-split"></i> Saving...';
-
-        const checked = [...document.querySelectorAll('.isbtv-cat-cb:checked')].map(cb => cb.value);
-        const newCfg = Object.assign({}, isbtvConfig, {
-            skip_categories: checked,
-            mute_ads:  document.getElementById('isbtvMuteAds').checked,
-            skip_ads:  document.getElementById('isbtvSkipAds').checked,
-        });
-
-        fetch('/api/isbtv/config', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({config: newCfg})
-        })
-        .then(r => r.json())
-        .then(data => {
-            if (data.success) {
-                toast('Config saved — restarting service...');
-                isbtvConfig = newCfg;
-                // Auto-restart to pick up new config
-                return fetch('/api/isbtv/control', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({action: 'restart'})
-                });
-            } else {
-                toast('Save failed: ' + data.msg);
-            }
-        })
-        .then(() => setTimeout(loadISBTV, 1500))
-        .catch(() => toast('Save failed'))
-        .finally(() => {
-            saveBtn.disabled = false;
-            saveBtn.innerHTML = '<i class="bi bi-check-lg"></i> Save Config & Restart';
-        });
-    }
-
-    function loadISBTVLogs() {
-        fetch('/api/isbtv/logs?lines=150')
-            .then(r => r.json())
-            .then(data => {
-                if (!data.success) return;
-                isbtvRawLogs = data.logs || [];
-                filterISBTVLogs();
-            })
-            .catch(() => {});
-    }
-
-    function filterISBTVLogs() {
-        const filter = (document.getElementById('isbtvLogFilter')?.value || '').toLowerCase();
-        const el = document.getElementById('isbtvLogContent');
-        if (!el) return;
-        const lines = filter
-            ? isbtvRawLogs.filter(l => l.toLowerCase().includes(filter))
-            : isbtvRawLogs;
-        // Color-code: green for skip, yellow for warning, red for error
-        el.innerHTML = lines.map(l => {
-            const ll = l.toLowerCase();
-            let color = '';
-            if (ll.includes('skipping') || ll.includes('skipped')) color = '#10b981';
-            else if (ll.includes('error') || ll.includes('fail')) color = '#ef4444';
-            else if (ll.includes('warn')) color = '#f59e0b';
-            return color ? `<span style="color:${color}">${escHtml(l)}</span>` : escHtml(l);
-        }).join('\n') || '<span style="color:var(--muted)">No logs found</span>';
-        if (!isbtvLogsPaused) el.parentElement.scrollTop = el.parentElement.scrollHeight;
-    }
-
-    function escHtml(s) {
-        return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-    }
-
-    function toggleISBTVLogPause() {
-        isbtvLogsPaused = !isbtvLogsPaused;
-        const icon = document.getElementById('isbtvLogPauseIcon');
-        const indicator = document.getElementById('isbtvLiveIndicator');
-        if (isbtvLogsPaused) {
-            icon.className = 'bi bi-play-fill';
-            indicator.classList.remove('active');
-        } else {
-            icon.className = 'bi bi-pause-fill';
-            indicator.classList.add('active');
-            loadISBTVLogs();
-        }
-    }
-    </script>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

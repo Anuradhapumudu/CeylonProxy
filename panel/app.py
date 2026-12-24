@@ -18,6 +18,13 @@ import secrets
 import subprocess
 import logging
 import threading
+import shutil
+from contextlib import closing
+
+if __package__:
+    from . import monitor
+else:
+    import monitor
 from datetime import datetime, timedelta
 from functools import wraps
 
@@ -29,7 +36,7 @@ from flask import (
 # ─── Configuration ──────────────────────────────────────────────────────────
 app = Flask(__name__, static_folder='static', template_folder='templates')
 # Secret key is loaded from DB in main() to persist across restarts
-app.secret_key = 'fallback_temp_key_until_db_loads'
+app.secret_key = secrets.token_hex(32)
 
 # Enable gzip compression
 try:
@@ -45,28 +52,11 @@ XRAY_BIN = '/usr/local/bin/xray'
 LOG_FILE = '/var/log/ceylonproxy-panel.log'
 
 logging.basicConfig(
-    filename=LOG_FILE if os.path.exists(os.path.dirname(LOG_FILE)) else None,
+    filename=LOG_FILE if os.access(LOG_FILE if os.path.exists(LOG_FILE) else os.path.dirname(LOG_FILE), os.W_OK) else None,
     level=logging.INFO,
     format='%(asctime)s [%(levelname)s] %(message)s'
 )
 logger = logging.getLogger(__name__)
-
-# ─── Caching Layer ──────────────────────────────────────────────────────────
-_cache = {}
-_cache_ttl = {}
-
-def cached(key, ttl_seconds=5):
-    """Check if a cached value exists and is fresh."""
-    if key in _cache and time.time() - _cache_ttl.get(key, 0) < ttl_seconds:
-        return _cache[key]
-    return None
-
-def set_cache(key, value):
-    """Store a value in cache with current timestamp."""
-    _cache[key] = value
-    _cache_ttl[key] = time.time()
-    return value
-
 
 # ─── Database ───────────────────────────────────────────────────────────────
 def get_db():
@@ -125,6 +115,8 @@ def init_db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (inbound_id) REFERENCES inbounds(id) ON DELETE CASCADE
         );
+        CREATE INDEX IF NOT EXISTS clients_inbound_idx ON clients(inbound_id);
+        CREATE INDEX IF NOT EXISTS clients_id_idx ON clients(client_id);
     ''')
 
     # Add transport column if not exists for legacy databases
@@ -192,7 +184,7 @@ def login_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
         if 'user_id' not in session:
-            if request.is_json:
+            if request.path.startswith('/api/') or request.is_json:
                 return jsonify({'success': False, 'msg': 'Not authenticated'}), 401
             return redirect(url_for('login'))
         return f(*args, **kwargs)
@@ -221,21 +213,41 @@ def _build_direct_ips():
     return ips
 
 
-def _build_direct_domains():
+def _build_direct_domains(panel_domain):
     """Build list of domains that must bypass the WG tunnel."""
     domains = ["duckdns.org"]
-    panel_domain = get_setting('panel_domain')
     if panel_domain:
         domains.append(panel_domain)
     return domains
 
 
+def _load_inbounds(db, *, enabled_only=False, compact=False):
+    """Load the tree in two queries under the caller's read transaction."""
+    columns = 'id,remark,port,protocol,enable,tls_type,sni,cert_path,key_path,transport' if compact else '*'
+    where = ' WHERE enable=1' if enabled_only else ''
+    groups = {row['id']: dict(row, clients=[]) for row in db.execute(
+        f'SELECT {columns} FROM inbounds{where} ORDER BY id'
+    )}
+    if not groups:
+        return []
+    columns = ('id,inbound_id,email,enable,total_gb,expiry_time,upload,download,created_at'
+               if compact else '*')
+    for row in db.execute(f'SELECT {columns} FROM clients{where} ORDER BY id'):
+        group = groups.get(row['inbound_id'])
+        if group is not None:
+            group['clients'].append(dict(row))
+    for group in groups.values():
+        group['client_count'] = len(group['clients'])
+    return list(groups.values())
+
+
 def generate_xray_config():
-    """Generate Xray config from database inbounds/clients."""
-    db = get_db()
-    inbounds = db.execute("SELECT * FROM inbounds WHERE enable=1").fetchall()
-    dns_servers = get_setting('xray_dns', '1.1.1.1,8.8.8.8').split(',')
-    server_domain = get_setting('panel_domain') or get_server_ip()
+    """Read one consistent snapshot before doing network or service checks."""
+    with closing(get_db()) as db:
+        db.execute('BEGIN')
+        inbounds = _load_inbounds(db, enabled_only=True)
+        settings = dict(db.execute('SELECT key, value FROM settings'))
+    dns_servers = settings.get('xray_dns', '1.1.1.1,8.8.8.8').split(',')
 
     config = {
         "log": {
@@ -252,7 +264,7 @@ def generate_xray_config():
             "tag": "dns-out"
         },
         "routing": {
-            "domainStrategy": get_setting('domain_strategy', 'IPIfNonMatch'),
+            "domainStrategy": settings.get('domain_strategy', 'IPIfNonMatch'),
             "rules": [
                 # Block bittorrent
                 {"type": "field", "outboundTag": "blocked", "protocol": ["bittorrent"]},
@@ -261,7 +273,7 @@ def generate_xray_config():
                 # Prevent routing loops — server's own IP must go direct
                 {"type": "field", "outboundTag": "direct", "ip": _build_direct_ips()},
                 # Prevent routing loops — server's own domain must go direct
-                {"type": "field", "outboundTag": "direct", "domain": _build_direct_domains()},
+                {"type": "field", "outboundTag": "direct", "domain": _build_direct_domains(settings.get("panel_domain"))},
             ]
         },
         "inbounds": [],
@@ -304,10 +316,7 @@ def generate_xray_config():
     ]
 
     for ib in inbounds:
-        clients_rows = db.execute(
-            "SELECT * FROM clients WHERE inbound_id=? AND enable=1",
-            (ib['id'],)
-        ).fetchall()
+        clients_rows = ib['clients']
 
         if ib['protocol'] == 'vless':
             clients = []
@@ -398,8 +407,8 @@ def generate_xray_config():
                 }
 
                 # TLS settings — no allowInsecure (removed in Xray v26.6.1)
-                cert = ib['cert_path'] or get_setting('panel_cert')
-                key = ib['key_path'] or get_setting('panel_key')
+                cert = ib['cert_path'] or settings.get('panel_cert')
+                key = ib['key_path'] or settings.get('panel_key')
 
                 if tls_type == 'tls' and cert and key:
                     inbound_cfg["streamSettings"]["tlsSettings"] = {
@@ -461,8 +470,8 @@ def generate_xray_config():
                 }
             }
 
-            cert = ib['cert_path'] or get_setting('panel_cert')
-            key = ib['key_path'] or get_setting('panel_key')
+            cert = ib['cert_path'] or settings.get('panel_cert')
+            key = ib['key_path'] or settings.get('panel_key')
 
             if cert and key:
                 inbound_cfg["streamSettings"]["tlsSettings"] = {
@@ -496,23 +505,22 @@ def generate_xray_config():
 
         config["inbounds"].append(inbound_cfg)
 
-    db.close()
     return config
 
 
+_apply_lock = threading.Lock()
+_synced_ports = set()
+
+
 def apply_xray_config():
-    """Write config, validate with xray -test, sync firewall, and restart."""
+    with _apply_lock:
+        return _apply_xray_config()
+
+
+def _apply_xray_config():
+    """Validate before modifying the firewall or replacing the running configuration."""
     import tempfile
     try:
-        db = get_db()
-        inbounds = db.execute("SELECT port FROM inbounds").fetchall()
-        db.close()
-
-        # Sync firewall ports dynamically
-        for ib in inbounds:
-            subprocess.run(['ufw', 'allow', f"{ib['port']}/tcp"],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
         config = generate_xray_config()
         config_json = json.dumps(config, indent=2)
 
@@ -533,11 +541,35 @@ def apply_xray_config():
             finally:
                 os.unlink(tmp_path)
 
-        os.makedirs(os.path.dirname(XRAY_CONFIG), exist_ok=True)
-        with open(XRAY_CONFIG, 'w') as f:
-            f.write(config_json)
-        os.chmod(XRAY_CONFIG, 0o644)
+        # Skip repeated ufw work on client-only changes. Recheck after a panel restart.
+        if shutil.which('ufw'):
+            ports = {ib['port'] for ib in config['inbounds']}
+            _synced_ports.intersection_update(ports)
+            for port in sorted(ports - _synced_ports):
+                result = subprocess.run(['ufw', 'allow', f'{port}/tcp'],
+                                        capture_output=True, timeout=10)
+                if result.returncode == 0:
+                    _synced_ports.add(port)
+                else:
+                    logger.warning("UFW could not allow port %s", port)
+
+        directory = os.path.dirname(XRAY_CONFIG)
+        os.makedirs(directory, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False) as tf:
+            tmp_path = tf.name
+            try:
+                tf.write(config_json)
+                tf.flush()
+                if os.path.exists(XRAY_CONFIG):
+                    existing = os.stat(XRAY_CONFIG)
+                    os.fchown(tf.fileno(), existing.st_uid, existing.st_gid)
+                    os.fchmod(tf.fileno(), existing.st_mode & 0o777)
+                os.replace(tmp_path, XRAY_CONFIG)
+            finally:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
         subprocess.run(['systemctl', 'restart', 'xray'], check=True, timeout=10)
+        invalidate_stats()
         logger.info("Xray config validated, applied, and restarted")
         return True, "Xray restarted successfully"
     except Exception as e:
@@ -646,107 +678,34 @@ def get_server_ip():
         return '0.0.0.0'
 
 
-_CACHED_PUBLIC_IP = None
+_sampler = monitor.TrafficSampler()
+_addresses = monitor.ExitAddresses()
+_stats_lock = threading.Lock()
+_stats_at = None
+_stats = {}
+
+
+def invalidate_stats():
+    global _stats_at
+    with _stats_lock:
+        _stats_at = None
+
 
 def get_system_stats():
-    """Get server stats with caching (5s TTL)."""
-    global _CACHED_PUBLIC_IP
-    c = cached('system_stats', 5)
-    if c:
-        return c
-
-    stats = {}
-    try:
-        with open('/proc/uptime') as f:
-            uptime_s = float(f.read().split()[0])
-            days = int(uptime_s // 86400)
-            hours = int((uptime_s % 86400) // 3600)
-            mins = int((uptime_s % 3600) // 60)
-            stats['uptime'] = f"{days}d {hours}h {mins}m"
-
-        with open('/proc/loadavg') as f:
-            stats['load'] = f.read().split()[0]
-
-        # CPU usage from /proc/stat
-        try:
-            with open('/proc/stat') as f:
-                cpu = f.readline().split()[1:]
-            idle = int(cpu[3])
-            total = sum(int(x) for x in cpu)
-            stats['cpu_pct'] = round((1 - idle / total) * 100, 1) if total > 0 else 0
-        except Exception:
-            stats['cpu_pct'] = 0
-
-        # Active Xray connections
-        try:
-            conn_result = subprocess.run(
-                ['ss', '-tnp', 'state', 'established'],
-                capture_output=True, text=True, timeout=2
-            )
-            xray_conns = sum(1 for line in conn_result.stdout.split('\n') if 'xray' in line)
-            stats['active_connections'] = xray_conns
-        except Exception:
-            stats['active_connections'] = 0
-
-        # Memory from /proc/meminfo (no subprocess needed)
-        try:
-            with open('/proc/meminfo') as f:
-                meminfo = {}
-                for line in f:
-                    parts = line.split()
-                    meminfo[parts[0].rstrip(':')] = int(parts[1]) * 1024
-            stats['mem_total'] = meminfo.get('MemTotal', 0)
-            stats['mem_used'] = stats['mem_total'] - meminfo.get('MemAvailable', 0)
-            stats['mem_pct'] = round(stats['mem_used'] / stats['mem_total'] * 100, 1) if stats['mem_total'] > 0 else 0
-        except Exception:
-            stats['mem_total'] = 0
-            stats['mem_used'] = 0
-            stats['mem_pct'] = 0
-
-        # Network bytes (eth0)
-        try:
-            with open('/sys/class/net/eth0/statistics/rx_bytes') as f:
-                stats['net_rx'] = int(f.read().strip())
-            with open('/sys/class/net/eth0/statistics/tx_bytes') as f:
-                stats['net_tx'] = int(f.read().strip())
-        except Exception:
-            stats['net_rx'] = 0
-            stats['net_tx'] = 0
-
-        # WireGuard status
-        wg = subprocess.run(['wg', 'show', 'wg0'], capture_output=True, text=True, timeout=2)
-        stats['wg_status'] = 'UP' if wg.returncode == 0 else 'DOWN'
-        if wg.returncode == 0:
-            for line in wg.stdout.split('\n'):
-                if 'transfer' in line:
-                    stats['wg_transfer'] = line.strip().replace('transfer: ', '')
-                if 'latest handshake' in line:
-                    stats['wg_handshake'] = line.strip().replace('latest handshake: ', '')
-
-        # Xray status
-        xray = subprocess.run(
-            ['systemctl', 'is-active', 'xray'],
-            capture_output=True, text=True, timeout=2
-        )
-        stats['xray_status'] = xray.stdout.strip().upper()
-
-        if not _CACHED_PUBLIC_IP:
-            try:
-                ip_result = subprocess.run(
-                    ['curl', '-s', '--max-time', '2', 'http://api.ipify.org'],
-                    capture_output=True, text=True, timeout=3
-                )
-                _CACHED_PUBLIC_IP = ip_result.stdout.strip() or 'unknown'
-            except Exception:
-                _CACHED_PUBLIC_IP = 'unknown'
-
-        stats['public_ip'] = _CACHED_PUBLIC_IP
-        stats['server_ip'] = get_server_ip()
-
-    except Exception as e:
-        stats['error'] = str(e)
-
-    return set_cache('system_stats', stats)
+    """Coalesce concurrent service checks. IP checks run outside the request."""
+    global _stats_at, _stats
+    with _stats_lock:
+        if _stats_at is None or time.monotonic() - _stats_at >= 5:
+            _stats = monitor.read_host_stats()
+            _stats.update(monitor.service_stats())
+            _stats['server_ip'] = get_server_ip()
+            _stats_at = time.monotonic()
+        stats = _stats.copy()
+    stats.update(_sampler.snapshot())
+    stats['public_ip'] = _addresses.read()
+    if stats['wg_status'] == 'UP':
+        stats['tunnel_ip'] = _addresses.read('wg0')
+    return stats
 
 
 def obtain_ssl_cert(domain):
@@ -831,25 +790,38 @@ def api_stats():
 @app.route('/api/inbounds', methods=['GET'])
 @login_required
 def api_inbounds_list():
-    db = get_db()
-    inbounds = db.execute("SELECT * FROM inbounds ORDER BY id").fetchall()
-    result = []
-    for ib in inbounds:
-        clients = db.execute(
-            "SELECT * FROM clients WHERE inbound_id=?", (ib['id'],)
-        ).fetchall()
-        ib_dict = dict(ib)
-        ib_dict['clients'] = [dict(c) for c in clients]
-        ib_dict['client_count'] = len(clients)
-        result.append(ib_dict)
-    db.close()
+    with closing(get_db()) as db:
+        db.execute('BEGIN')
+        result = _load_inbounds(db, compact=request.args.get('view') == 'panel')
     return jsonify({'success': True, 'inbounds': result})
+
+
+def _validate_numbers(data):
+    for field, low, high in [('port', 1, 65535), ('total_gb', 0, 2**63 - 1),
+                             ('expiry_days', 0, 365000)]:
+        if field in data:
+            try:
+                value = int(str(data[field]))
+            except (TypeError, ValueError):
+                return f'{field} must be a whole number'
+            if not low <= value <= high:
+                return f'{field} must be between {low} and {high}'
+
+
+def _apply_changes():
+    success, message = apply_xray_config()
+    if not success:
+        return jsonify(success=False, saved=True,
+                       msg=f'Saved to the panel. Xray reload failed. {message}'), 503
 
 
 @app.route('/api/inbounds', methods=['POST'])
 @login_required
 def api_inbound_create():
     data = request.json
+    error = _validate_numbers(data)
+    if error:
+        return jsonify(success=False, msg=error), 400
     remark = data.get('remark', 'New Inbound')
     port = int(data.get('port', 443))
     protocol = data.get('protocol', 'vless')
@@ -871,7 +843,9 @@ def api_inbound_create():
     )
     db.commit()
     db.close()
-    apply_xray_config()
+    failure = _apply_changes()
+    if failure is not None:
+        return failure
     return jsonify({'success': True, 'msg': 'Inbound created'})
 
 
@@ -879,7 +853,14 @@ def api_inbound_create():
 @login_required
 def api_inbound_update(inbound_id):
     data = request.json
+    error = _validate_numbers(data)
+    if error:
+        return jsonify(success=False, msg=error), 400
     db = get_db()
+    if db.execute('SELECT 1 FROM inbounds WHERE port=? AND id!=?',
+                  (data['port'], inbound_id)).fetchone():
+        db.close()
+        return jsonify(success=False, msg='Port already in use'), 409
     db.execute(
         """UPDATE inbounds SET remark=?, port=?, protocol=?, sni=?,
            cert_path=?, key_path=?, enable=?, transport=?, updated_at=CURRENT_TIMESTAMP
@@ -890,7 +871,9 @@ def api_inbound_update(inbound_id):
     )
     db.commit()
     db.close()
-    apply_xray_config()
+    failure = _apply_changes()
+    if failure is not None:
+        return failure
     return jsonify({'success': True, 'msg': 'Inbound updated'})
 
 
@@ -902,7 +885,9 @@ def api_inbound_delete(inbound_id):
     db.execute("DELETE FROM inbounds WHERE id=?", (inbound_id,))
     db.commit()
     db.close()
-    apply_xray_config()
+    failure = _apply_changes()
+    if failure is not None:
+        return failure
     return jsonify({'success': True, 'msg': 'Inbound deleted'})
 
 
@@ -910,6 +895,9 @@ def api_inbound_delete(inbound_id):
 @login_required
 def api_client_create():
     data = request.json
+    error = _validate_numbers(data)
+    if error:
+        return jsonify(success=False, msg=error), 400
     inbound_id = int(data.get('inbound_id'))
     email = data.get('email', f'user-{secrets.token_hex(4)}')
     client_id = data.get('client_id', str(uuid.uuid4()))
@@ -928,7 +916,9 @@ def api_client_create():
     )
     db.commit()
     db.close()
-    apply_xray_config()
+    failure = _apply_changes()
+    if failure is not None:
+        return failure
     return jsonify({'success': True, 'msg': 'Client added', 'client_id': client_id})
 
 
@@ -937,6 +927,9 @@ def api_client_create():
 def api_quick_create():
     """One-step: create inbound + client, return share link."""
     data = request.json
+    error = _validate_numbers(data)
+    if error:
+        return jsonify(success=False, msg=error), 400
     remark = data.get('remark', f'VPN-{secrets.token_hex(3)}')
     port = int(data.get('port', 443))
     protocol = data.get('protocol', 'vless')
@@ -986,7 +979,9 @@ def api_quick_create():
     db.close()
 
     # Apply config and generate link
-    apply_xray_config()
+    failure = _apply_changes()
+    if failure is not None:
+        return failure
     link = generate_share_link(dict(inbound), dict(client))
 
     return jsonify({
@@ -1005,7 +1000,9 @@ def api_client_delete(client_id):
     db.execute("DELETE FROM clients WHERE id=?", (client_id,))
     db.commit()
     db.close()
-    apply_xray_config()
+    failure = _apply_changes()
+    if failure is not None:
+        return failure
     return jsonify({'success': True, 'msg': 'Client deleted'})
 
 
@@ -1016,7 +1013,9 @@ def api_client_toggle(client_id):
     db.execute("UPDATE clients SET enable = CASE WHEN enable=1 THEN 0 ELSE 1 END WHERE id=?", (client_id,))
     db.commit()
     db.close()
-    apply_xray_config()
+    failure = _apply_changes()
+    if failure is not None:
+        return failure
     return jsonify({'success': True})
 
 
@@ -1061,7 +1060,7 @@ def api_ssl_obtain():
 @login_required
 def api_settings_get():
     db = get_db()
-    rows = db.execute("SELECT key, value FROM settings").fetchall()
+    rows = db.execute("SELECT key, value FROM settings WHERE key != 'secret_key'").fetchall()
     db.close()
     return jsonify({'success': True, 'settings': {r['key']: r['value'] for r in rows}})
 
@@ -1070,8 +1069,14 @@ def api_settings_get():
 @login_required
 def api_settings_save():
     data = request.json
-    for key, value in data.items():
-        set_setting(key, str(value))
+    error = _validate_numbers({'port': data.get('panel_port', 8443)})
+    if error:
+        return jsonify(success=False, msg=error), 400
+    if 'secret_key' in data:
+        return jsonify(success=False, msg='Reserved setting'), 400
+    with closing(get_db()) as db, db:
+        db.executemany("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                       [(k, str(v)) for k, v in data.items()])
     return jsonify({'success': True, 'msg': 'Settings saved'})
 
 
@@ -1266,67 +1271,22 @@ def api_client_reset_traffic(client_id):
 @app.route('/api/vpn/status')
 @login_required
 def api_vpn_status():
-    """Get WireGuard VPN status with tunnel exit IP."""
-    try:
-        wg = subprocess.run(['wg', 'show', 'wg0'], capture_output=True, text=True, timeout=5)
-        connected = wg.returncode == 0
-
-        # Get tunnel exit IP (through wg0 interface) and server direct IP
-        tunnel_ip = 'unknown'
-        server_ip = 'unknown'
-
-        if connected:
-            # Check IP through WG tunnel
-            try:
-                r = subprocess.run(
-                    ['curl', '-s', '--max-time', '4', '--interface', 'wg0', 'https://ifconfig.me'],
-                    capture_output=True, text=True, timeout=6
-                )
-                ip = r.stdout.strip()
-                if ip and '.' in ip and len(ip) < 50:
-                    tunnel_ip = ip
-            except Exception:
-                pass
-
-        # Server's direct IP (always through eth0)
-        try:
-            r = subprocess.run(
-                ['curl', '-s', '--max-time', '3', 'https://ifconfig.me'],
-                capture_output=True, text=True, timeout=5
-            )
-            ip = r.stdout.strip()
-            if ip and '.' in ip and len(ip) < 50:
-                server_ip = ip
-        except Exception:
-            pass
-
-        result = {
-            'success': True,
-            'connected': connected,
-            'current_ip': tunnel_ip if connected else server_ip,
-            'server_ip': server_ip,
-            'tunnel_ip': tunnel_ip,
-        }
-
-        if connected:
-            for line in wg.stdout.split('\n'):
-                if 'endpoint' in line and ':' in line:
-                    result['endpoint'] = line.strip().split(':', 1)[1].strip() if ':' in line else ''
-                if 'transfer' in line:
-                    result['transfer'] = line.strip().replace('transfer: ', '')
-                if 'latest handshake' in line:
-                    result['handshake'] = line.strip().replace('latest handshake: ', '')
-
-        return jsonify(result)
-    except Exception as e:
-        return jsonify({'success': False, 'msg': str(e)})
+    """Keep the standalone endpoint for existing API consumers."""
+    stats = monitor.wireguard()
+    if stats['wg_status'] == 'UNKNOWN':
+        return jsonify(success=False, msg='WireGuard status unavailable')
+    connected = stats['wg_status'] == 'UP'
+    server = _addresses.read(wait=True)
+    tunnel = _addresses.read('wg0', wait=True) if connected else 'unknown'
+    details = {k[3:]: v for k, v in stats.items() if k != 'wg_status'}
+    return jsonify(success=True, connected=connected, server_ip=server, tunnel_ip=tunnel,
+                   current_ip=tunnel if connected else server, **details)
 
 
 @app.route('/api/vpn/toggle', methods=['POST'])
 @login_required
 def api_vpn_toggle():
     """Toggle WireGuard VPN on/off."""
-    global _CACHED_PUBLIC_IP
     try:
         # Check current state
         wg = subprocess.run(['wg', 'show', 'wg0'], capture_output=True, text=True, timeout=5)
@@ -1350,13 +1310,17 @@ def api_vpn_toggle():
             new_state = True
 
         # Invalidate IP cache so dashboard refreshes
-        _CACHED_PUBLIC_IP = None
+        _addresses.clear()
+        invalidate_stats()
 
         if result.returncode == 0:
             # Re-apply Xray config so outbound routing updates (sendThrough)
             import time
             time.sleep(1)  # Wait for WG interface to stabilize
-            apply_xray_config()
+            success, message = apply_xray_config()
+            if not success:
+                return jsonify(success=False, connected=new_state,
+                               msg=f'WireGuard {action}, but Xray could not reload. {message}')
             return jsonify({
                 'success': True,
                 'connected': new_state,
@@ -1371,29 +1335,36 @@ def api_vpn_toggle():
         return jsonify({'success': False, 'msg': str(e)})
 
 
+def _tail(stream, count, limit=1024 * 1024):
+    """Decode once so block boundaries cannot split lines or UTF-8 sequences."""
+    pos = stream.seek(0, os.SEEK_END)
+    chunks = []
+    breaks = 0
+    while pos and breaks <= count and limit:
+        size = min(8192, pos, limit)
+        pos -= size
+        limit -= size
+        stream.seek(pos)
+        chunk = stream.read(size)
+        chunks.append(chunk)
+        breaks += chunk.count(b'\n')
+    data = b''.join(reversed(chunks)).decode('utf-8', errors='replace')
+    return '\n'.join(data.splitlines()[-count:])
+
+
 @app.route('/api/xray/logs')
 @login_required
 def api_xray_logs():
     """Get last N lines of Xray logs — uses Python file seek instead of subprocess."""
-    num_lines = int(request.args.get('lines', 100))
+    num_lines = min(500, max(1, request.args.get('lines', 100, type=int)))
     log_type = request.args.get('type', 'access')
+    if log_type not in ('access', 'error'):
+        return jsonify(success=False, msg='Unknown log type'), 400
     log_path = f'/var/log/xray/{log_type}.log'
     try:
         if os.path.exists(log_path):
-            # Efficient tail using file seek — no subprocess overhead
             with open(log_path, 'rb') as f:
-                f.seek(0, 2)  # Seek to end
-                size = f.tell()
-                block_size = min(size, 8192)
-                lines_found = []
-                pos = size
-                while len(lines_found) < num_lines + 1 and pos > 0:
-                    read_size = min(block_size, pos)
-                    pos -= read_size
-                    f.seek(pos)
-                    chunk = f.read(read_size).decode('utf-8', errors='replace')
-                    lines_found = chunk.splitlines() + lines_found
-                log_text = '\n'.join(lines_found[-num_lines:])
+                log_text = _tail(f, num_lines)
             return jsonify({
                 'success': True,
                 'logs': log_text,
@@ -1479,94 +1450,82 @@ def api_system_info():
 
 
 # ─── Speedtest ──────────────────────────────────────────────────────────────
+_speedtest_lock = threading.Lock()
 _speedtest_result = None
 _speedtest_running = False
 
 
+def _ping_ms():
+    try:
+        ping = subprocess.run(['ping', '-c', '5', '-i', '0.3', '-W', '2', '1.1.1.1'],
+                              capture_output=True, text=True, timeout=8)
+        for line in ping.stdout.splitlines():
+            if 'avg' in line and '=' in line:
+                return float(line.split('=')[1].split('/')[1])
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        pass
+    return -1
+
+
+def _transfer(upload=False):
+    """Reject HTTP errors and incomplete transfers instead of reporting a false zero."""
+    kind = 'upload' if upload else 'download'
+    size = 2_000_000 if upload else 25_000_000
+    limit = 10 if upload else 15
+    args = ['curl', '-fsS', '-o', '/dev/null', '--max-time', str(limit), '-w',
+            f'%{{speed_{kind}}}|%{{time_total}}|%{{size_{kind}}}|%{{http_code}}']
+    if upload:
+        args.extend(['--data-binary', '@-', 'https://speed.cloudflare.com/__up'])
+    else:
+        args.append(f'https://speed.cloudflare.com/__down?bytes={size}')
+    transfer = subprocess.run(args, input=bytes(size) if upload else None,
+                              capture_output=True, timeout=limit + 5)
+    if transfer.returncode:
+        raise ValueError(f'{kind.title()} failed (curl {transfer.returncode}).')
+    speed, elapsed, count, status = transfer.stdout.decode().strip().split('|')
+    if not status.startswith('2') or int(float(count)) != size:
+        raise ValueError(f'Incomplete {kind}. Try again.')
+    return round(float(speed) * 8 / 1_000_000, 2), float(elapsed), size
+
+
 def _run_speedtest():
-    """Run download/upload/ping test in background thread."""
     global _speedtest_result, _speedtest_running
-    _speedtest_running = True
     result = {'status': 'running', 'started_at': datetime.now().isoformat()}
     try:
-        # Ping test
-        ping = subprocess.run(
-            ['ping', '-c', '5', '-W', '2', '1.1.1.1'],
-            capture_output=True, text=True, timeout=15
-        )
-        if ping.returncode == 0:
-            for line in ping.stdout.split('\n'):
-                if 'avg' in line:
-                    # rtt min/avg/max/mdev = 1.234/5.678/...
-                    parts = line.split('=')[1].strip().split('/')
-                    result['ping_ms'] = float(parts[1])
-                    break
-        else:
-            result['ping_ms'] = -1
-
-        # Download test — Cloudflare 25MB test file
-        dl = subprocess.run(
-            ['curl', '-o', '/dev/null', '-s', '-w',
-             '%{speed_download}|%{time_total}|%{size_download}',
-             '--max-time', '15',
-             'https://speed.cloudflare.com/__down?bytes=25000000'],
-            capture_output=True, text=True, timeout=20
-        )
-        if dl.returncode == 0:
-            parts = dl.stdout.strip().split('|')
-            speed_bps = float(parts[0])  # bytes/sec
-            result['download_mbps'] = round(speed_bps * 8 / 1_000_000, 2)
-            result['download_time'] = float(parts[1])
-            result['download_bytes'] = int(float(parts[2]))
-        else:
-            result['download_mbps'] = 0
-
-        # Upload test — POST 2MB to Cloudflare
-        ul = subprocess.run(
-            ['curl', '-X', 'POST', '-o', '/dev/null', '-s', '-w',
-             '%{speed_upload}|%{time_total}',
-             '--max-time', '10',
-             '-d', '@/dev/urandom', '--data-binary', '@-',
-             'https://speed.cloudflare.com/__up'],
-            input=b'\x00' * 2_000_000,
-            capture_output=True, timeout=15
-        )
-        if ul.returncode == 0:
-            parts = ul.stdout.decode().strip().split('|')
-            speed_bps = float(parts[0])
-            result['upload_mbps'] = round(speed_bps * 8 / 1_000_000, 2)
-        else:
-            result['upload_mbps'] = 0
-
+        result['ping_ms'] = _ping_ms()
+        result['download_mbps'], result['download_time'], result['download_bytes'] = _transfer()
+        result['upload_mbps'] = _transfer(upload=True)[0]
         result['status'] = 'completed'
         result['completed_at'] = datetime.now().isoformat()
     except Exception as e:
-        result['status'] = 'error'
-        result['error'] = str(e)
+        result.update(status='error', error=str(e))
     finally:
-        _speedtest_result = result
-        _speedtest_running = False
+        with _speedtest_lock:
+            _speedtest_result = result
+            _speedtest_running = False
 
 
 @app.route('/api/speedtest', methods=['POST'])
 @login_required
 def api_speedtest_run():
     global _speedtest_running
-    if _speedtest_running:
-        return jsonify({'success': False, 'msg': 'Speed test already running'})
-    t = threading.Thread(target=_run_speedtest, daemon=True)
-    t.start()
-    return jsonify({'success': True, 'msg': 'Speed test started'})
+    with _speedtest_lock:
+        if _speedtest_running:
+            return jsonify(success=False, running=True, msg='Speed test already running')
+        _speedtest_running = True
+        try:
+            threading.Thread(target=_run_speedtest, daemon=True).start()
+        except RuntimeError:
+            _speedtest_running = False
+            return jsonify(success=False, msg='Could not start the test'), 503
+    return jsonify(success=True, msg='Speed test started')
 
 
 @app.route('/api/speedtest/status')
 @login_required
 def api_speedtest_status():
-    return jsonify({
-        'success': True,
-        'running': _speedtest_running,
-        'result': _speedtest_result
-    })
+    with _speedtest_lock:
+        return jsonify(success=True, running=_speedtest_running, result=_speedtest_result)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1669,7 +1628,7 @@ def api_isbtv_status():
 def api_isbtv_logs():
     """Return recent iSponsorBlockTV journal logs."""
     lines = request.args.get("lines", 150, type=int)
-    logs  = _get_isbtv_logs(lines)
+    logs  = _get_isbtv_logs(min(500, max(1, lines)))
     return jsonify({"success": True, "logs": logs})
 
 
@@ -1962,6 +1921,7 @@ def main():
     else:
         logger.info(f"Panel running with HTTP on port {port} (no SSL configured)")
 
+    threading.Thread(target=_sampler.run, name='host-metrics', daemon=True).start()
     app.run(host='0.0.0.0', port=port, ssl_context=ssl_ctx, debug=False)
 
 

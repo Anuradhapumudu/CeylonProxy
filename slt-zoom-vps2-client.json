@@ -1,0 +1,111 @@
+{
+  "_info": {
+    "name": "CeylonProxy — SLT Zoom Package (VPS2)",
+    "server": "207.148.74.129",
+    "port": 443,
+    "protocol": "VLESS + REALITY + XTLS-Vision",
+    "sni": "zoom.us",
+    "uuid": "0849472c-aafc-48a7-85ab-801e81a8125d",
+    "publicKey": "eSWgWC4pybrRT-tn4ufCMH7dTx9LjwfoIpOnxwfSAAc",
+    "shortId": "7fe24ffc4b191de9",
+    "flow": "xtls-rprx-vision",
+    "fingerprint": "chrome",
+    "note": "Use zoom.us SNI to ride the SLT Zoom zero-rated data package",
+    "shareLink": "vless://0849472c-aafc-48a7-85ab-801e81a8125d@207.148.74.129:443?type=tcp&security=reality&sni=zoom.us&pbk=eSWgWC4pybrRT-tn4ufCMH7dTx9LjwfoIpOnxwfSAAc&sid=7fe24ffc4b191de9&fp=chrome&spx=%2F&flow=xtls-rprx-vision#SLT-Zoom-VPS2"
+  },
+  "log": {
+    "loglevel": "warning"
+  },
+  "dns": {
+    "servers": ["1.1.1.1", "8.8.8.8"],
+    "queryStrategy": "UseIPv4"
+  },
+  "inbounds": [
+    {
+      "tag": "socks-in",
+      "port": 10808,
+      "listen": "127.0.0.1",
+      "protocol": "socks",
+      "settings": { "auth": "noauth", "udp": true },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": ["http", "tls", "quic"],
+        "routeOnly": false
+      }
+    },
+    {
+      "tag": "http-in",
+      "port": 10809,
+      "listen": "127.0.0.1",
+      "protocol": "http"
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "proxy",
+      "protocol": "vless",
+      "settings": {
+        "vnext": [
+          {
+            "address": "207.148.74.129",
+            "port": 443,
+            "users": [
+              {
+                "id": "0849472c-aafc-48a7-85ab-801e81a8125d",
+                "flow": "xtls-rprx-vision",
+                "encryption": "none"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "reality",
+        "realitySettings": {
+          "fingerprint": "chrome",
+          "serverName": "zoom.us",
+          "publicKey": "eSWgWC4pybrRT-tn4ufCMH7dTx9LjwfoIpOnxwfSAAc",
+          "shortId": "7fe24ffc4b191de9",
+          "spiderX": "/"
+        },
+        "sockopt": {
+          "tcpFastOpen": true,
+          "tcpKeepAliveInterval": 30,
+          "mark": 255
+        }
+      },
+      "mux": { "enabled": false, "concurrency": -1 }
+    },
+    {
+      "tag": "direct",
+      "protocol": "freedom",
+      "settings": { "domainStrategy": "UseIPv4" }
+    },
+    {
+      "tag": "blocked",
+      "protocol": "blackhole"
+    }
+  ],
+  "routing": {
+    "domainStrategy": "IPIfNonMatch",
+    "rules": [
+      {
+        "type": "field",
+        "outboundTag": "direct",
+        "ip": ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+      },
+      {
+        "type": "field",
+        "outboundTag": "direct",
+        "domain": ["localhost", "*.local"]
+      },
+      {
+        "type": "field",
+        "outboundTag": "blocked",
+        "domain": ["geosite:category-ads-all"]
+      }
+    ]
+  }
+}
+
