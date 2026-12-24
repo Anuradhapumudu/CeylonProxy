@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ═══════════════════════════════════════════════════════════════
 # CeylonProxy — One-Command Server Setup
-# Usage: sudo bash setup.sh
+# Usage: sudo bash setup.sh [--panel-only]
 # ═══════════════════════════════════════════════════════════════
 
 set -euo pipefail
@@ -10,7 +10,6 @@ set -euo pipefail
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
 PURPLE='\033[0;35m'
 CYAN='\033[0;36m'
 NC='\033[0m'
@@ -41,6 +40,56 @@ banner
 PANEL_DIR="/opt/ceylonproxy-panel"
 PANEL_PORT="${PANEL_PORT:-8443}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+copy_panel_files() {
+    local source_dir="$SCRIPT_DIR/panel"
+    mkdir -p "$PANEL_DIR/static" "$PANEL_DIR/templates"
+    cp "$source_dir/app.py" "$source_dir/monitor.py" "$PANEL_DIR/"
+    cp "$source_dir/templates/"*.html "$PANEL_DIR/templates/"
+    cp -R "$source_dir/static/." "$PANEL_DIR/static/"
+}
+
+if [[ $# -eq 1 && "$1" == "--panel-only" ]]; then
+    if [[ ! -x "$PANEL_DIR/venv/bin/python3" || ! -s "$PANEL_DIR/panel.db" ]]; then
+        err "Existing panel installation required at $PANEL_DIR"
+        exit 1
+    fi
+    info "Checking panel files and backing up the installed version..."
+    "$PANEL_DIR/venv/bin/python3" -B - "$SCRIPT_DIR/panel" <<'PY'
+import sys
+from pathlib import Path
+from jinja2 import Environment
+root = Path(sys.argv[1])
+for name in ('app.py', 'monitor.py'):
+    compile((root / name).read_bytes(), name, 'exec')
+for name in ('dashboard.html', 'login.html'):
+    Environment().parse((root / 'templates' / name).read_text())
+for name in ('style.css', 'dashboard.js', 'mark.svg', 'waves.svg',
+             'vendor/icons.woff2', 'vendor/icons.css', 'vendor/qrcode.min.js'):
+    if not (root / 'static' / name).is_file():
+        sys.exit('Missing panel asset ' + name)
+PY
+    backup_dir="$(mktemp -d "$PANEL_DIR/backup.XXXXXXXX")"
+    cp -R "$PANEL_DIR/"{app.py,templates,static} "$backup_dir/"
+    if [[ -f "$PANEL_DIR/monitor.py" ]]; then
+        cp "$PANEL_DIR/monitor.py" "$backup_dir/"
+    fi
+    "$PANEL_DIR/venv/bin/python3" - "$PANEL_DIR/panel.db" "$backup_dir/panel.db" <<'PY'
+import sqlite3
+import sys
+with sqlite3.connect(sys.argv[1]) as source, sqlite3.connect(sys.argv[2]) as target:
+    source.backup(target)
+PY
+    log "Panel backup saved in $backup_dir"
+    copy_panel_files
+    systemctl restart ceylonproxy-panel
+    systemctl is-active --quiet ceylonproxy-panel
+    log "Panel updated. Xray, WireGuard and system settings were left unchanged."
+    exit 0
+elif [[ $# -gt 0 ]]; then
+    err "Usage: sudo bash setup.sh [--panel-only]"
+    exit 1
+fi
 
 # ─── 1. System Update & Dependencies ────────────────────────
 info "Installing dependencies..."
@@ -114,6 +163,10 @@ log "Network optimizations applied (BBR, TCP tuning, security)"
 
 # ─── 3. Install Xray ────────────────────────────────────────
 info "Installing Xray..."
+existing_config=false
+if [[ -s /usr/local/etc/xray/config.json ]]; then
+    existing_config=true
+fi
 # Always run the installer — it upgrades in-place if already installed
 bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install 2>/dev/null
 
@@ -161,18 +214,7 @@ SERVER_IP=$(hostname -I | awk '{print $1}')
 # ─── 6. Install Panel ───────────────────────────────────────
 info "Installing CeylonProxy..."
 
-mkdir -p "$PANEL_DIR"
-mkdir -p "$PANEL_DIR/templates"
-mkdir -p "$PANEL_DIR/static"
-
-# Copy panel files
-if [[ -d "${SCRIPT_DIR}/panel" ]]; then
-    cp -r "${SCRIPT_DIR}/panel/"* "$PANEL_DIR/"
-else
-    err "Panel files not found at ${SCRIPT_DIR}/panel/"
-    err "Make sure panel/ directory exists alongside setup.sh"
-    exit 1
-fi
+copy_panel_files
 
 # Create Python venv and install Flask + extensions
 python3 -m venv "$PANEL_DIR/venv"
@@ -182,7 +224,10 @@ python3 -m venv "$PANEL_DIR/venv"
     2>/dev/null
 log "Flask 3.x and extensions installed in virtual environment"
 
-# Create default Xray config
+# Only provision the default on a new installation.
+if [[ "$existing_config" == true ]]; then
+    log "Keeping existing Xray configuration"
+else
 cat > /usr/local/etc/xray/config.json << 'XRAYEOF'
 {
   "log": {
@@ -212,6 +257,7 @@ cat > /usr/local/etc/xray/config.json << 'XRAYEOF'
 }
 XRAYEOF
 log "Default Xray config created"
+fi
 
 # ─── 6.5 Install iSponsorBlockTV ────────────────────────────
 info "Installing iSponsorBlockTV..."
@@ -344,7 +390,7 @@ info "Configuring firewall..."
 if command -v ufw &>/dev/null; then
     ufw allow 22/tcp >/dev/null 2>&1
     ufw allow 443/tcp >/dev/null 2>&1
-    ufw allow ${PANEL_PORT}/tcp >/dev/null 2>&1
+    ufw allow "${PANEL_PORT}/tcp" >/dev/null 2>&1
     ufw allow 80/tcp >/dev/null 2>&1
     echo "y" | ufw enable 2>/dev/null || true
     log "UFW firewall configured"

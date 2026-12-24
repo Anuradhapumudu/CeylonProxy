@@ -32,7 +32,7 @@
             {% endfor %}
         </nav>
         <div class="sidebar-footer">
-            <div class="avatar">{{ session.username[:1]|upper }}</div>
+            <div class="avatar">{{ session.get('username', '')[:1]|upper }}</div>
             <div class="account">{{ session.username }}<small>Administrator</small></div>
             <a href="/logout" title="Sign out" aria-label="Sign out" class="icon-btn"><i class="bi bi-box-arrow-right"></i></a>
         </div>
@@ -101,7 +101,7 @@
                 <section class="card details">
                     <h2>Server details</h2>
                     <dl>
-                        {% for field, name, icon in [('Xray','Xray service','activity'),('Conns','Xray connections','diagram-3'),
+                        {% for field, name, icon in [('Xray','Xray service','activity'),('Conns','Xray TCP sockets','diagram-3'),
                            ('Uptime','Uptime','clock'),('IP','Public IP','globe2'),('Transfer','VPN transfer','arrow-down-up'),
                            ('Handshake','Handshake','link-45deg')] %}
                         <div><dt><i class="bi bi-{{ icon }}"></i>{{ name }}</dt><dd id="stat{{ field }}">—</dd></div>
@@ -150,7 +150,7 @@
                             </div>
                         </div>
                     </div>
-                    <button class="btn btn-accent btn-speedtest" id="speedtestBtn" onclick="runSpeedtest()">
+                    <button class="btn btn-accent btn-speedtest" id="speedtestBtn" disabled onclick="runSpeedtest()">
                         <i class="bi bi-play-fill"></i> Run Speed Test
                     </button>
                     <p class="speedtest-hint" id="speedtestHint" role="status">Measures this server’s connection to Cloudflare. Uses about 27 MB per test.</p>
@@ -292,7 +292,7 @@
                         </label>
                     </div>
 
-                    <button class="btn btn-primary btn-sm" onclick="saveISBTVConfig()" id="isbtvSaveBtn">
+                    <button class="btn btn-primary btn-sm" onclick="saveISBTVConfig()" id="isbtvSaveBtn" disabled>
                         <i class="bi bi-check-lg"></i> Save Config & Restart
                     </button>
                 </div>

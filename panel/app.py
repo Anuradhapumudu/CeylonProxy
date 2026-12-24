@@ -20,17 +20,17 @@ import logging
 import threading
 import shutil
 from contextlib import closing
+from datetime import datetime, timedelta
+from functools import wraps
 
 if __package__:
     from . import monitor
 else:
     import monitor
-from datetime import datetime, timedelta
-from functools import wraps
 
 from flask import (
     Flask, render_template, request, redirect, url_for,
-    session, jsonify, flash, send_from_directory
+    session, jsonify, flash
 )
 
 # ─── Configuration ──────────────────────────────────────────────────────────
@@ -51,8 +51,9 @@ XRAY_CONFIG = '/usr/local/etc/xray/config.json'
 XRAY_BIN = '/usr/local/bin/xray'
 LOG_FILE = '/var/log/ceylonproxy-panel.log'
 
+log_target = LOG_FILE if os.path.exists(LOG_FILE) else os.path.dirname(LOG_FILE)
 logging.basicConfig(
-    filename=LOG_FILE if os.access(LOG_FILE if os.path.exists(LOG_FILE) else os.path.dirname(LOG_FILE), os.W_OK) else None,
+    filename=LOG_FILE if os.access(log_target, os.W_OK) else None,
     level=logging.INFO,
     format='%(asctime)s [%(levelname)s] %(message)s'
 )
@@ -131,7 +132,7 @@ def init_db():
         pw_hash = hash_password('admin')
         db.execute("INSERT INTO users (username, password_hash) VALUES (?, ?)",
                    ('admin', pw_hash))
-        logger.info("Default admin user created (admin/admin)")
+        logger.info("Default admin user created")
 
     # Default settings
     defaults = {
@@ -853,6 +854,8 @@ def api_inbound_create():
 @login_required
 def api_inbound_update(inbound_id):
     data = request.json
+    if not all(data.get(key) is not None for key in ('remark', 'port', 'protocol')):
+        return jsonify(success=False, msg='Name, port and protocol are required'), 400
     error = _validate_numbers(data)
     if error:
         return jsonify(success=False, msg=error), 400
@@ -898,8 +901,11 @@ def api_client_create():
     error = _validate_numbers(data)
     if error:
         return jsonify(success=False, msg=error), 400
-    inbound_id = int(data.get('inbound_id'))
-    email = data.get('email', f'user-{secrets.token_hex(4)}')
+    try:
+        inbound_id = int(str(data.get('inbound_id')))
+    except ValueError:
+        return jsonify(success=False, msg='Choose an inbound'), 400
+    email = data.get('email') or f'user-{secrets.token_hex(4)}'
     client_id = data.get('client_id', str(uuid.uuid4()))
     password = data.get('password', secrets.token_urlsafe(16))
     # Flow left empty for maximum client compatibility (v2rayA, etc.)
@@ -909,6 +915,9 @@ def api_client_create():
     expiry_time = int((datetime.now() + timedelta(days=expiry_days)).timestamp() * 1000) if expiry_days > 0 else 0
 
     db = get_db()
+    if not db.execute('SELECT 1 FROM inbounds WHERE id=?', (inbound_id,)).fetchone():
+        db.close()
+        return jsonify(success=False, msg='Inbound no longer exists'), 404
     db.execute(
         """INSERT INTO clients (inbound_id, email, client_id, password, flow,
            total_gb, expiry_time) VALUES (?, ?, ?, ?, ?, ?, ?)""",
@@ -1401,13 +1410,15 @@ def api_server_restart():
 def api_server_services():
     """Get status of all key services."""
     services = ['ceylonproxy-panel', 'xray', 'wg-quick@wg0']
-    result = {}
-    for svc in services:
-        try:
-            r = subprocess.run(['systemctl', 'is-active', svc], capture_output=True, text=True, timeout=3)
-            result[svc] = r.stdout.strip()
-        except:
-            result[svc] = 'unknown'
+    result = dict.fromkeys(services, 'unknown')
+    try:
+        r = subprocess.run(['systemctl', 'is-active', *services],
+                           capture_output=True, text=True, timeout=3)
+        states = r.stdout.splitlines()
+        if len(states) == len(services):
+            result.update(zip(services, states))
+    except (OSError, subprocess.TimeoutExpired):
+        pass
     return jsonify({'success': True, 'services': result})
 
 

@@ -2,6 +2,18 @@
 
 Optimized VPN tools for Sri Lanka, featuring an automatic Xray VLESS+Reality setup for SLT Zoom bypass, and a WireGuard management script for Surfshark endpoints.
 
+## Web management panel
+
+[Performance and usability audit](docs/panel-audit.md) · [Desktop preview](docs/dashboard-desktop.png) · [Mobile preview](docs/dashboard-mobile.png)
+
+To update an existing installation at `/opt/ceylonproxy-panel`, use the complete repository checkout on the **Linux server**.
+
+```bash
+sudo bash setup.sh --panel-only
+```
+
+This backs up the panel code and SQLite database and restarts the panel service. The full setup script also modifies operating system packages, networking and services. The dashboard measures host traffic. Use a separate client test to measure VPN throughput.
+
 ## 🚀 Xray VLESS+Reality Quick Setup (SLT Zoom)
 
 Easily deploy a fast, secure Xray server on any VPS (Ubuntu/Debian/CentOS) with VLESS, Reality protocol, and SNI spoofing for `zoom.us` (ideal for SLT Zoom data quota bypass).

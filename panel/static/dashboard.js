@@ -118,6 +118,7 @@ let timer, poll;
 function stopPolling() {
     clearTimeout(timer);
     poll?.abort();
+    poll = null;
 }
 
 async function refreshTab() {
@@ -135,7 +136,7 @@ async function refreshTab() {
             const data = await api('/api/stats', {signal, silent: true});
             if (poll !== controller) return;
             displayStats(data);
-            delay = data && data.traffic?.length < 2 ? 5000 : 10000;
+            delay = data && data.interface && data.traffic?.length < 2 ? 5000 : 10000;
         } else if (tab === 'logs' && !_logPaused) {
             await loadLogs(controller);
             delay = 3000;
@@ -172,7 +173,13 @@ function displayStats(data) {
     fresh.classList.toggle('live', !failed && !data.error);
     fresh.textContent = failed ? 'Offline' : data.error ? 'Partial data' : 'Live';
     toggle.disabled = failed || !['UP', 'DOWN'].includes(data.wg_status);
-    if (failed) return;
+    if (failed) {
+        status.textContent = 'Status unknown';
+        status.className = 'badge';
+        byId('vpnCard').classList.remove('connected');
+        byId('vpnIcon').className = 'bi bi-shield';
+        return;
+    }
     const up = data.wg_status === 'UP';
     toggle.checked = up;
     byId('vpnCard').classList.toggle('connected', up);
@@ -202,6 +209,8 @@ function displayStats(data) {
     byId('statTransfer').textContent = data.wg_transfer?.replace(' received, ', ' ↓ · ').replace(' sent', ' ↑') || '—';
     byId('statHandshake').textContent = data.wg_handshake || '—';
     traffic = data.traffic || [];
+    byId('chartHint').textContent = data.interface || traffic.length
+        ? 'Collecting traffic samples…' : 'Network counters unavailable';
     drawTraffic();
 }
 
@@ -238,7 +247,7 @@ function drawTraffic() {
     const left = 42, right = width - 8, bottom = height - 28;
     const peak = Math.max(0.01, ...points.flatMap(p => p.slice(1)));
     const factor = 10 ** Math.floor(Math.log10(peak));
-    const scale = [1, 2, 4, 6, 8, 10].find(v => v * factor >= peak) * factor;
+    const scale = ([1, 2, 4, 6, 8, 10].find(v => v * factor >= peak) || 10) * factor;
     const start = latest?.[0] - seconds;
     const x = time => left + (right - left) * (time - start) / seconds;
     const y = value => bottom - (bottom - 10) * value / scale;
@@ -556,7 +565,6 @@ function copyResultLink() {
     copyText(el.value);
 }
 
-// ─── Inbounds ───────────────────────────────────────────────────
 // ─── Inbound CRUD ───────────────────────────────────────────────
 function showCreateInbound() {
     byId('editInboundId').value = '';
@@ -603,9 +611,12 @@ async function saveInbound() {
         key_path: byId('ibKey').value,
         enable: inbounds.find(i => i.id === Number(id))?.enable ?? 1
     };
+    const button = byId('inboundModal').querySelector('.btn-primary');
+    button.disabled = true;
     const res = id
         ? await api(`/api/inbounds/${id}`, {method:'PUT', body:JSON.stringify(body)})
         : await api('/api/inbounds', {method:'POST', body:JSON.stringify(body)});
+    button.disabled = false;
     if (res?.success) { toast(res.msg); closeAllModals(); loadInbounds(); }
     else { toast(res?.msg || 'Error', 'error'); }
 }
@@ -633,7 +644,10 @@ async function saveClient() {
         total_gb: byId('clGB').value,
         expiry_days: byId('clExpiry').value
     };
+    const button = byId('clientModal').querySelector('.btn-primary');
+    button.disabled = true;
     const res = await api('/api/clients', {method:'POST', body:JSON.stringify(body)});
+    button.disabled = false;
     if (res?.success) { toast('Client added'); closeAllModals(); loadInbounds(); }
     else { toast(res?.msg || 'Error', 'error'); }
 }
@@ -671,7 +685,7 @@ async function copyClientLink(clientId) {
     const res = await api(`/api/clients/${clientId}/link`);
     if (res?.success) {
         copyText(res.link);
-    }
+    } else toast(res?.msg || 'Could not load the link', 'error');
 }
 // ─── Logs ───────────────────────────────────────────────────────
 let _logRawContent = '';
@@ -838,9 +852,14 @@ let isbtvRawLogs = [];
 
 function loadISBTV() {
     if (currentTab !== 'isbtv') return;
+    byId('isbtvSaveBtn').disabled = true;
     api('/api/isbtv/status')
         .then(data => {
-            if (!data.success) return;
+            if (!data?.success) {
+                byId('isbtvServiceBadge').textContent = 'Unavailable';
+                byId('isbtvDevicesLabel').textContent = 'Refresh to try again.';
+                return;
+            }
 
             // Service badge
             const badge = byId('isbtvServiceBadge');
@@ -906,6 +925,7 @@ function loadISBTV() {
             renderISBTVCategories(data.skip_categories || []);
             byId('isbtvMuteAds').checked = !!data.mute_ads;
             byId('isbtvSkipAds').checked  = !!data.skip_ads;
+            byId('isbtvSaveBtn').disabled = false;
         })
         .catch(() => toast('TV status unavailable', 'error'));
 }
@@ -1002,7 +1022,7 @@ function submitPairCode() {
     const name = nameInput.value.trim();
 
     if (!pairing_code || pairing_code.length < 9) {
-        toast('Please enter the 12-digit TV pairing code');
+        toast('Please enter the 12-digit TV pairing code', 'error');
         codeInput.focus();
         return;
     }
@@ -1167,7 +1187,7 @@ function isbtvControl(action) {
     });
 }
 
-function saveISBTVConfig() {
+async function saveISBTVConfig() {
     const saveBtn = byId('isbtvSaveBtn');
     saveBtn.disabled = true;
     saveBtn.innerHTML = '<i class="bi bi-hourglass-split"></i> Saving...';
@@ -1179,32 +1199,22 @@ function saveISBTVConfig() {
         skip_ads:  byId('isbtvSkipAds').checked,
     });
 
-    fetch('/api/isbtv/config', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({config: newCfg})
-    })
-    .then(r => r.json())
-    .then(data => {
-        if (data.success) {
-            toast('Config saved — restarting service...');
-            isbtvConfig = newCfg;
-            // Auto-restart to pick up new config
-            return fetch('/api/isbtv/control', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({action: 'restart'})
-            });
-        } else {
-            toast('Save failed: ' + data.msg);
+    try {
+        const saved = await api('/api/isbtv/config', {method: 'POST', body: JSON.stringify({config: newCfg})});
+        if (!saved?.success) {
+            toast(saved?.msg || 'Could not save TV settings', 'error');
+            return;
         }
-    })
-    .then(() => setTimeout(loadISBTV, 1500))
-    .catch(() => toast('Save failed', 'error'))
-    .finally(() => {
+        isbtvConfig = newCfg;
+        saveBtn.textContent = 'Restarting…';
+        const result = await api('/api/isbtv/control', {method: 'POST', body: JSON.stringify({action: 'restart'})});
+        if (result?.success) toast('TV settings saved and service restarted');
+        else toast('Settings saved. Could not restart the TV service.', 'error');
+        loadISBTV();
+    } finally {
         saveBtn.disabled = false;
         saveBtn.innerHTML = '<i class="bi bi-check-lg"></i> Save Config & Restart';
-    });
+    }
 }
 
 function filterISBTVLogs() {
