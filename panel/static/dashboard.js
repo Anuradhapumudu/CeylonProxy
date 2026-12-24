@@ -307,6 +307,7 @@ async function copyText(text) {
         toast('Link copied');
     } catch {
         if (!document.querySelector('dialog[open]')) {
+            byId('shareJson').hidden = true;
             byId('shareLink').value = text;
             generateQR(text, byId('shareLinkQR'));
             openModal('linkModal');
@@ -375,6 +376,7 @@ function renderInbounds(step = 0) {
                     <span class="inbound-name">
                         <i class="bi bi-chevron-down"></i>${name}
                         <span class="badge">${escHtml(ib.protocol.toUpperCase())} · ${escHtml((ib.transport || 'tcp').toUpperCase())}</span>
+                        ${ib.profile === 'throughput' ? '<span class="badge badge-green">Throughput</span>' : ''}
                         ${ib.enable ? '' : '<span class="badge badge-red">Disabled</span>'}
                     </span>
                     <span class="inbound-details">Port ${ib.port} · ${ib.sni ? escHtml(ib.sni) + ' · ' : ''}
@@ -522,15 +524,59 @@ function formatBytes(bytes) {
     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
 }
 // ─── Quick Create ───────────────────────────────────────────────
+function updateProfile(prefix, initial = null) {
+    const select = byId(prefix + 'Profile');
+    const inbound = prefix === 'ib' && inbounds.find(i => i.id === Number(byId('editInboundId').value));
+    const isVless = byId(prefix + 'Protocol').value === 'vless';
+    const tcp = byId(prefix + 'Transport').value === 'tcp';
+    const customCert = prefix === 'ib' && byId('ibCert').value.trim() && byId('ibKey').value.trim();
+    const tls = byId('main').dataset.tlsReady === 'yes' || customCert;
+    const available = tcp && tls && (!inbound || inbound.tls_type === 'tls');
+    select.options[1].disabled = !available;
+    select.options[1].textContent = isVless ? 'Throughput · VLESS Vision' : 'Throughput · Trojan TLS';
+    if (initial !== null) select.value = initial;
+    if (!available) select.value = 'standard';
+    const hint = byId(prefix + 'Hint');
+    if (inbound && inbound.tls_type !== 'tls') {
+        hint.textContent = inbound.tls_type === 'reality' ? 'This REALITY inbound already uses Vision.' : 'Throughput requires TLS.';
+    } else if (!tls) {
+        hint.textContent = 'No TLS certificate configured. Set one up in SSL Certs to enable Throughput. Standard will use unencrypted transport.';
+    } else if (!tcp) {
+        hint.textContent = 'Select TCP to use the Throughput profile.';
+    } else if (select.value === 'standard') {
+        hint.textContent = 'Use Standard for older clients or to compare transfer speeds.';
+    } else {
+        hint.textContent = isVless ? 'Requires a Vision-compatible client. Use the name on your TLS certificate.'
+            : 'Uses TCP and TLS. Download the Xray JSON to enable TLS session resumption on both ends.';
+    }
+}
+
+for (const prefix of ['qc', 'ib']) {
+    for (const field of ['Profile', 'Transport', 'Protocol']) {
+        byId(prefix + field).addEventListener('change', () => updateProfile(prefix));
+    }
+}
+for (const field of ['ibCert', 'ibKey']) {
+    byId(field).addEventListener('input', () => updateProfile('ib'));
+}
+
+function setClientDownload(id, profile, clientId) {
+    const link = byId(id);
+    link.hidden = profile !== 'throughput';
+    if (!link.hidden) link.href = '/api/clients/' + clientId + '/xray.json';
+    else link.removeAttribute('href');
+}
+
 function showQuickCreate() {
     byId('qcRemark').value = '';
     byId('qcProtocol').value = 'vless';
     byId('qcPort').value = '443';
     byId('qcTransport').value = 'tcp';
-    byId('qcSNI').value = 'teams.microsoft.com';
+    byId('qcSNI').value = byId('main').dataset.domain;
     byId('qcEmail').value = '';
     byId('qcGB').value = '0';
     byId('qcExpiry').value = '0';
+    updateProfile('qc', 'throughput');
     openModal('quickModal');
 }
 
@@ -541,6 +587,7 @@ async function quickCreate() {
     const body = {
         remark: byId('qcRemark').value || undefined,
         protocol: byId('qcProtocol').value,
+        profile: byId('qcProfile').value,
         port: byId('qcPort').value,
         transport: byId('qcTransport').value,
         sni: byId('qcSNI').value,
@@ -555,6 +602,7 @@ async function quickCreate() {
         byId('resultMsg').textContent = res.msg;
         byId('resultLink').value = res.link;
         generateQR(res.link, byId('qrContainer'));
+        setClientDownload('resultJson', res.profile, res.client_row_id);
         openModal('resultModal');
         loadInbounds();
     } else { toast(res?.msg || 'Error', 'error'); }
@@ -573,9 +621,10 @@ function showCreateInbound() {
     byId('ibProtocol').value = 'vless';
     byId('ibPort').value = '443';
     byId('ibTransport').value = 'tcp';
-    byId('ibSNI').value = 'teams.microsoft.com';
+    byId('ibSNI').value = byId('main').dataset.domain;
     byId('ibCert').value = '';
     byId('ibKey').value = '';
+    updateProfile('ib', 'throughput');
     openModal('inboundModal');
 }
 
@@ -595,6 +644,7 @@ function editInbound(id) {
     byId('ibSNI').value = ib.sni;
     byId('ibCert').value = ib.cert_path;
     byId('ibKey').value = ib.key_path;
+    updateProfile('ib', ib.profile);
     openModal('inboundModal');
 }
 
@@ -604,6 +654,7 @@ async function saveInbound() {
     const body = {
         remark: byId('ibRemark').value,
         protocol: byId('ibProtocol').value,
+        profile: byId('ibProfile').value,
         port: byId('ibPort').value,
         transport: byId('ibTransport').value,
         sni: byId('ibSNI').value,
@@ -611,6 +662,9 @@ async function saveInbound() {
         key_path: byId('ibKey').value,
         enable: inbounds.find(i => i.id === Number(id))?.enable ?? 1
     };
+    const old = inbounds.find(i => i.id === Number(id));
+    if (old?.client_count && body.profile !== old.profile &&
+        !confirm('Changing the connection profile affects all clients on this inbound. Re-import their links after saving. Continue?')) return;
     const button = byId('inboundModal').querySelector('.btn-primary');
     button.disabled = true;
     const res = id
@@ -670,6 +724,7 @@ async function toggleClient(id, button) {
 async function getShareLink(clientId) {
     const res = await api(`/api/clients/${clientId}/link`);
     if (res?.success) {
+        setClientDownload('shareJson', res.profile, clientId);
         byId('shareLink').value = res.link;
         generateQR(res.link, byId('shareLinkQR'));
         openModal('linkModal');
@@ -729,6 +784,8 @@ async function loadSSLInfo() {
     const data = await api('/api/settings');
     if (!data?.success) return;
     const s = data.settings;
+    byId('main').dataset.domain = s.panel_domain || '';
+    byId('main').dataset.tlsReady = s.panel_cert && s.panel_key ? 'yes' : 'no';
     byId('sslDomain').value = s.panel_domain || '';
     const info = byId('certInfo');
     if (s.panel_cert) {

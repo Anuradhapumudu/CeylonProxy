@@ -60,6 +60,8 @@ def check(browser):
     assert counts['/api/stats'] == 1
     assert not counts['/static/vendor/qrcode.min.js']
     page.click('button[aria-label="Quick Create"]')
+    assert page.input_value('#qcProfile') == 'standard'
+    assert page.is_disabled('#qcProfile option[value=throughput]')
     page.fill('#qcPort', '70000')
     page.click('#qcBtn')
     assert not counts['/api/quick-create']
@@ -91,6 +93,25 @@ def check(browser):
         page.click('[data-tab=' + tab + ']')
         page.wait_for_selector('#tab-' + tab + '.active')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), tab
+    panel.set_setting('panel_domain', 'vpn.example.test')
+    panel.set_setting('panel_cert', 'test-cert')
+    panel.set_setting('panel_key', 'test-key')
+    page.reload()
+    page.click('button[aria-label="Quick Create"]')
+    assert page.input_value('#qcProfile') == 'throughput'
+    assert page.input_value('#qcSNI') == 'vpn.example.test'
+    page.select_option('#qcProtocol', 'trojan')
+    assert 'resumption' in page.text_content('#qcHint')
+    page.select_option('#qcTransport', 'ws')
+    assert page.input_value('#qcProfile') == 'standard'
+    page.select_option('#qcTransport', 'tcp')
+    page.select_option('#qcProfile', 'throughput')
+    page.fill('#qcPort', '444')
+    with patch.object(panel.ssl, 'SSLContext'):
+        page.click('#qcBtn')
+        page.wait_for_selector('#resultJson')
+    assert page.get_attribute('#resultJson', 'href') == '/api/clients/2/xray.json'
+    assert page.input_value('#resultLink').startswith('trojan://')
     assert not errors, errors
 
 

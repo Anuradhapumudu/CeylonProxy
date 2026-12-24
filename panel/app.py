@@ -13,6 +13,7 @@ import uuid
 import urllib.parse
 import time
 import sqlite3
+import ssl
 import hashlib
 import secrets
 import subprocess
@@ -97,6 +98,7 @@ def init_db():
             settings_json TEXT DEFAULT '{}',
             stream_json TEXT DEFAULT '{}',
             transport TEXT DEFAULT 'tcp',
+            profile TEXT NOT NULL DEFAULT 'standard',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
@@ -120,11 +122,11 @@ def init_db():
         CREATE INDEX IF NOT EXISTS clients_id_idx ON clients(client_id);
     ''')
 
-    # Add transport column if not exists for legacy databases
-    try:
+    columns = {row['name'] for row in db.execute("PRAGMA table_info(inbounds)")}
+    if 'transport' not in columns:
         db.execute("ALTER TABLE inbounds ADD COLUMN transport TEXT DEFAULT 'tcp'")
-    except sqlite3.OperationalError:
-        pass
+    if 'profile' not in columns:
+        db.execute("ALTER TABLE inbounds ADD COLUMN profile TEXT NOT NULL DEFAULT 'standard'")
 
     # Create default admin if not exists
     admin = db.execute("SELECT id FROM users WHERE username='admin'").fetchone()
@@ -224,7 +226,7 @@ def _build_direct_domains(panel_domain):
 
 def _load_inbounds(db, *, enabled_only=False, compact=False):
     """Load the tree in two queries under the caller's read transaction."""
-    columns = 'id,remark,port,protocol,enable,tls_type,sni,cert_path,key_path,transport' if compact else '*'
+    columns = 'id,remark,port,protocol,enable,tls_type,sni,cert_path,key_path,transport,profile' if compact else '*'
     where = ' WHERE enable=1' if enabled_only else ''
     groups = {row['id']: dict(row, clients=[]) for row in db.execute(
         f'SELECT {columns} FROM inbounds{where} ORDER BY id'
@@ -240,6 +242,64 @@ def _load_inbounds(db, *, enabled_only=False, compact=False):
     for group in groups.values():
         group['client_count'] = len(group['clients'])
     return list(groups.values())
+
+
+VISION = 'xtls-rprx-vision'
+
+
+def _vless_flow(inbound, client):
+    # A flow must agree across Xray, QR links, subscriptions and client JSON.
+    if inbound.get('profile') == 'throughput':
+        return VISION
+    if inbound.get('tls_type') == 'reality':
+        return client.get('flow') or VISION
+    return client.get('flow') or ''
+
+
+def _bbr_allowed():
+    """Only request a per-listener algorithm already permitted by the Linux host."""
+    try:
+        with open('/proc/sys/net/ipv4/tcp_allowed_congestion_control') as f:
+            return 'bbr' in f.read().split()
+    except OSError:
+        return False
+
+
+def _profile_error(data, profile, tls_type='tls'):
+    if profile == 'standard':
+        return None
+    if profile != 'throughput':
+        return 'Unknown connection profile'
+    if (data.get('protocol', 'vless') not in ('vless', 'trojan')
+            or data.get('transport', 'tcp') != 'tcp' or tls_type != 'tls'):
+        return 'Throughput requires VLESS or Trojan over TCP with TLS.'
+    cert = data.get('cert_path') or get_setting('panel_cert')
+    key = data.get('key_path') or get_setting('panel_key')
+    if not cert or not key:
+        return 'Configure a TLS certificate and key first or choose Standard.'
+    name = data.get('sni') or get_setting('panel_domain')
+    if (not isinstance(name, str) or not name or any(c.isspace() or c in '/?#@&' for c in name)):
+        return 'Enter the server name covered by your certificate.'
+    try:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key, password='')
+    except (OSError, ValueError, TypeError):
+        return 'Cannot load the TLS certificate and key. Check the files and key pair.'
+    return None
+
+
+def _tune_tcp(inbound_cfg, bbr):
+    stream = inbound_cfg['streamSettings']
+    if stream['network'] != 'tcp' or stream['security'] != 'tls':
+        raise ValueError('The throughput profile requires TCP with TLS.')
+    # Keep protocol sniffing for the routing rules, but preserve client-resolved IPs.
+    inbound_cfg['sniffing']['routeOnly'] = True
+    stream['tlsSettings']['enableSessionResumption'] = True
+    # Use ordinary TCP and host timeout defaults instead of forcing MPTCP or a
+    # 10-second TCP user timeout on connections that may change mobile networks.
+    stream['sockopt'] = {'tcpFastOpen': True}
+    if bbr:
+        stream['sockopt']['tcpcongestion'] = 'bbr'
 
 
 def generate_xray_config():
@@ -316,6 +376,7 @@ def generate_xray_config():
         {"protocol": "blackhole", "tag": "blocked"}
     ]
 
+    bbr = any(ib['profile'] == 'throughput' for ib in inbounds) and _bbr_allowed()
     for ib in inbounds:
         clients_rows = ib['clients']
 
@@ -323,8 +384,9 @@ def generate_xray_config():
             clients = []
             for c in clients_rows:
                 client = {"id": c['client_id'], "email": c['email']}
-                if c['flow']:
-                    client["flow"] = c['flow']
+                flow = _vless_flow(ib, c)
+                if flow:
+                    client["flow"] = flow
                 clients.append(client)
 
             transport = dict(ib).get('transport', 'tcp')
@@ -338,10 +400,6 @@ def generate_xray_config():
                 short_ids     = settings_extra.get('reality_short_ids', [''])
                 server_names  = settings_extra.get('reality_server_names',
                                                    [reality_dest.split(':')[0]])
-                # Ensure clients have xtls-rprx-vision flow for REALITY
-                for client in clients:
-                    if not client.get('flow'):
-                        client['flow'] = 'xtls-rprx-vision'
                 inbound_cfg = {
                     "port": ib['port'],
                     "protocol": "vless",
@@ -504,6 +562,8 @@ def generate_xray_config():
         else:
             continue
 
+        if ib['profile'] == 'throughput':
+            _tune_tcp(inbound_cfg, bbr)
         config["inbounds"].append(inbound_cfg)
 
     return config
@@ -598,15 +658,11 @@ def generate_share_link(inbound, client):
         public_key  = settings_extra.get('reality_public_key', '')
         short_id    = settings_extra.get('reality_short_ids', [''])[0]
         server_name = (settings_extra.get('reality_server_names') or [sni])[0]
-        flow_part   = f"&flow={client.get('flow', 'xtls-rprx-vision')}"
-        # spiderX: stable per-client path derived from client UUID (3x-ui v3.5.0)
-        spider_x    = urllib.parse.quote(
-            '/' + client.get('client_id', '')[:8], safe='/'
-        )
+        flow_part = f"&flow={_vless_flow(inbound, client)}"
         link = (
             f"vless://{client['client_id']}@{server_ip}:{port}"
             f"?type=tcp&security=reality"
-            f"&sni={server_name}"
+            f"&sni={urllib.parse.quote(server_name, safe='')}"
             f"&pbk={urllib.parse.quote(public_key)}"
             f"&sid={short_id}"
             f"&fp=chrome"
@@ -629,14 +685,17 @@ def generate_share_link(inbound, client):
     key  = inbound.get('key_path')  or get_setting('panel_key')
     has_tls = tls_type == 'tls' and cert and key
 
+    if inbound.get('profile') == 'throughput' and not (has_tls and transport == 'tcp'):
+        raise ValueError('The throughput profile requires TCP with TLS.')
     if has_tls:
         # With a real cert, no allowInsecure needed — client verifies it automatically
-        security_str = f"&security=tls&sni={sni}&alpn=h2%2Chttp%2F1.1&fp=chrome"
+        security_str = f"&security=tls&sni={urllib.parse.quote(sni, safe='')}&alpn=h2%2Chttp%2F1.1&fp=chrome"
     else:
         security_str = "&security=none"
 
     if inbound['protocol'] == 'vless':
-        flow_part = f"&flow={client.get('flow', '')}" if client.get('flow') else ""
+        flow = _vless_flow(inbound, client)
+        flow_part = f"&flow={flow}" if flow else ''
         link = (
             f"vless://{client['client_id']}@{server_ip}:{port}"
             f"?"
@@ -646,7 +705,7 @@ def generate_share_link(inbound, client):
             f"#{urllib.parse.quote(client['email'])}"
         )
     elif inbound['protocol'] == 'trojan':
-        password = client.get('password') or client['client_id']
+        password = urllib.parse.quote(client.get('password') or client['client_id'], safe='')
         link = (
             f"trojan://{password}@{server_ip}:{port}"
             f"?"
@@ -778,7 +837,10 @@ def logout():
 @app.route('/dashboard')
 @login_required
 def dashboard():
-    return render_template('dashboard.html')
+    with closing(get_db()) as db:
+        settings = dict(db.execute("SELECT key, value FROM settings WHERE key IN ('panel_domain','panel_cert','panel_key')"))
+    return render_template('dashboard.html', panel_domain=settings.get('panel_domain', ''),
+                           tls_ready=bool(settings.get('panel_cert') and settings.get('panel_key')))
 
 
 # ─── API Endpoints ──────────────────────────────────────────────────────────
@@ -823,10 +885,14 @@ def api_inbound_create():
     error = _validate_numbers(data)
     if error:
         return jsonify(success=False, msg=error), 400
+    profile = data.get('profile', 'standard')
+    error = _profile_error(data, profile)
+    if error:
+        return jsonify(success=False, msg=error), 400
     remark = data.get('remark', 'New Inbound')
     port = int(data.get('port', 443))
     protocol = data.get('protocol', 'vless')
-    sni = data.get('sni', '').split('/')[0]
+    sni = (data.get('sni') or get_setting('panel_domain')).split('/')[0]
     cert_path = data.get('cert_path', '')
     key_path = data.get('key_path', '')
     transport = data.get('transport', 'tcp')
@@ -838,9 +904,9 @@ def api_inbound_create():
         return jsonify({'success': False, 'msg': f'Port {port} already in use'})
 
     db.execute(
-        """INSERT INTO inbounds (remark, port, protocol, sni, cert_path, key_path, transport)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (remark, port, protocol, sni, cert_path, key_path, transport)
+        """INSERT INTO inbounds (remark, port, protocol, sni, cert_path, key_path, transport, profile)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (remark, port, protocol, sni, cert_path, key_path, transport, profile)
     )
     db.commit()
     db.close()
@@ -860,17 +926,26 @@ def api_inbound_update(inbound_id):
     if error:
         return jsonify(success=False, msg=error), 400
     db = get_db()
+    previous = db.execute('SELECT profile, tls_type FROM inbounds WHERE id=?', (inbound_id,)).fetchone()
+    if previous is None:
+        db.close()
+        return jsonify(success=False, msg='Inbound not found'), 404
+    profile = data.get('profile', previous['profile'])
+    error = _profile_error(data, profile, previous['tls_type'])
+    if error:
+        db.close()
+        return jsonify(success=False, msg=error), 400
     if db.execute('SELECT 1 FROM inbounds WHERE port=? AND id!=?',
                   (data['port'], inbound_id)).fetchone():
         db.close()
         return jsonify(success=False, msg='Port already in use'), 409
     db.execute(
         """UPDATE inbounds SET remark=?, port=?, protocol=?, sni=?,
-           cert_path=?, key_path=?, enable=?, transport=?, updated_at=CURRENT_TIMESTAMP
+           cert_path=?, key_path=?, enable=?, transport=?, profile=?, updated_at=CURRENT_TIMESTAMP
            WHERE id=?""",
         (data.get('remark'), int(data.get('port')), data.get('protocol'),
          data.get('sni', '').split('/')[0], data.get('cert_path', ''), data.get('key_path', ''),
-         int(data.get('enable', 1)), data.get('transport', 'tcp'), inbound_id)
+         int(data.get('enable', 1)), data.get('transport', 'tcp'), profile, inbound_id)
     )
     db.commit()
     db.close()
@@ -908,7 +983,7 @@ def api_client_create():
     email = data.get('email') or f'user-{secrets.token_hex(4)}'
     client_id = data.get('client_id', str(uuid.uuid4()))
     password = data.get('password', secrets.token_urlsafe(16))
-    # Flow left empty for maximum client compatibility (v2rayA, etc.)
+    # Profile defaults are applied at rendering time to all clients on this inbound.
     flow = ''
     total_gb = int(data.get('total_gb', 0))
     expiry_days = int(data.get('expiry_days', 0))
@@ -939,11 +1014,15 @@ def api_quick_create():
     error = _validate_numbers(data)
     if error:
         return jsonify(success=False, msg=error), 400
+    profile = data.get('profile', 'standard')
+    error = _profile_error(data, profile)
+    if error:
+        return jsonify(success=False, msg=error), 400
     remark = data.get('remark', f'VPN-{secrets.token_hex(3)}')
     port = int(data.get('port', 443))
     protocol = data.get('protocol', 'vless')
     # Strip path from SNI just in case user adds one
-    sni_input = data.get('sni', 'teams.microsoft.com') or 'teams.microsoft.com'
+    sni_input = data.get('sni') or get_setting('panel_domain') or ''
     sni = sni_input.split('/')[0]
     email = data.get('email', f'user-{secrets.token_hex(4)}')
     total_gb = int(data.get('total_gb', 0))
@@ -965,9 +1044,9 @@ def api_quick_create():
 
     # Create inbound
     cursor = db.execute(
-        """INSERT INTO inbounds (remark, port, protocol, sni, cert_path, key_path, transport)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (remark, port, protocol, sni, cert_path, key_path, transport)
+        """INSERT INTO inbounds (remark, port, protocol, sni, cert_path, key_path, transport, profile)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (remark, port, protocol, sni, cert_path, key_path, transport, profile)
     )
     inbound_id = cursor.lastrowid
 
@@ -996,6 +1075,8 @@ def api_quick_create():
     return jsonify({
         'success': True,
         'msg': f'{protocol.upper()} created on port {port}',
+        'profile': profile,
+        'client_row_id': client['id'],
         'link': link,
         'inbound_id': inbound_id,
         'client_id': client_id
@@ -1038,8 +1119,53 @@ def api_client_link(client_id):
         return jsonify({'success': False, 'msg': 'Client not found'})
     inbound = db.execute("SELECT * FROM inbounds WHERE id=?", (client['inbound_id'],)).fetchone()
     db.close()
-    link = generate_share_link(dict(inbound), dict(client))
-    return jsonify({'success': True, 'link': link})
+    if not inbound:
+        return jsonify(success=False, msg='Inbound not found'), 404
+    try:
+        link = generate_share_link(inbound, client)
+    except ValueError as error:
+        return jsonify(success=False, msg=str(error)), 409
+    return jsonify(success=True, link=link, profile=inbound['profile'])
+
+
+def _throughput_client(inbound, client):
+    """Native Xray settings which share URLs cannot reliably express."""
+    host = get_setting('panel_domain') or get_server_ip()
+    protocol = inbound['protocol']
+    settings = {'address': host, 'port': inbound['port']}
+    if protocol == 'vless':
+        settings.update(id=client['client_id'], encryption='none', flow=_vless_flow(inbound, client))
+    else:
+        settings['password'] = client['password'] or client['client_id']
+    return {
+        'inbounds': [{'listen': '127.0.0.1', 'port': 10808, 'protocol': 'socks',
+                      'settings': {'udp': True}}],
+        'outbounds': [{
+            'protocol': protocol, 'settings': settings,
+            'streamSettings': {
+                'network': 'tcp', 'security': 'tls',
+                'tlsSettings': {'serverName': inbound['sni'] or host,
+                                'enableSessionResumption': True},
+            },
+        }],
+    }
+
+
+@app.route('/api/clients/<int:client_id>/xray.json')
+@login_required
+def api_client_json(client_id):
+    with closing(get_db()) as db:
+        db.execute('BEGIN')
+        client = db.execute('SELECT * FROM clients WHERE id=?', (client_id,)).fetchone()
+        if not client:
+            return jsonify(success=False, msg='Client not found'), 404
+        inbound = db.execute('SELECT * FROM inbounds WHERE id=?', (client['inbound_id'],)).fetchone()
+    if not inbound or inbound['profile'] != 'throughput':
+        return jsonify(success=False, msg='Select a Throughput inbound first.'), 400
+    response = jsonify(_throughput_client(dict(inbound), dict(client)))
+    response.headers['Content-Disposition'] = f'attachment; filename="ceylonproxy-{client_id}.json"'
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
 
 
 @app.route('/api/ssl/obtain', methods=['POST'])
@@ -1205,7 +1331,7 @@ def api_generate_reality():
         share_link = (
             f"vless://{uid}@{server_ip}:{port}"
             f"?type=tcp&security=reality"
-            f"&sni={server_name}"
+            f"&sni={urllib.parse.quote(server_name, safe='')}"
             f"&pbk={urllib.parse.quote(public_key)}"
             f"&sid={short_id}"
             f"&fp=chrome"
@@ -1253,7 +1379,10 @@ def subscription_link(client_uuid):
     if not inbound:
         return "# Inbound disabled", 404, {'Content-Type': 'text/plain'}
 
-    link = generate_share_link(dict(inbound), dict(client))
+    try:
+        link = generate_share_link(inbound, client)
+    except ValueError:
+        return "# Connection configuration unavailable", 409, {'Content-Type': 'text/plain'}
     import base64
     # Return base64-encoded link (standard subscription format)
     encoded = base64.b64encode(f"{link}\n".encode()).decode()
@@ -1925,7 +2054,6 @@ def main():
 
     ssl_ctx = None
     if cert and key and os.path.exists(cert) and os.path.exists(key):
-        import ssl
         ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ssl_ctx.load_cert_chain(cert, key)
         logger.info(f"Panel running with HTTPS on port {port}")

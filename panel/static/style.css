@@ -365,3 +365,10 @@ dialog::backdrop { background: #03070dc4; }
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+
+/* Connection choices */
+.connection-profile { padding: 12px; background: #11161d; border-radius: 10px; border: 1px solid var(--border); }
+.connection-profile:has(option[value="throughput"]:checked) { border-color: #2a6659; background: #122522; }
+.profile-hint { color: #b2bfcb; font-size: .83rem; font-weight: 400; line-height: 1.45; }
+#quickModal .modal-footer, #inboundModal .modal-footer { position: sticky; bottom: 0; background: var(--bg-card); }
+#quickModal, #inboundModal { scroll-padding-bottom: 88px; }

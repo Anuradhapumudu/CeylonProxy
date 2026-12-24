@@ -1,4 +1,5 @@
 """Panel regression tests. Never call system services or external endpoints."""
+import base64
 import io
 import json
 from pathlib import Path
@@ -10,6 +11,11 @@ import unittest
 from unittest.mock import patch
 
 from panel import app as panel, monitor
+
+if __package__:
+    from . import measure_client
+else:
+    import measure_client
 
 
 class PanelTest(unittest.TestCase):
@@ -134,6 +140,101 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(commands.count('ufw'), 1)
         self.assertEqual(json.loads(config.read_text())['inbounds'][0]['port'], 443)
 
+    def test_throughput_guards_before_writing_or_restarting(self):
+        apply = self.override(panel, 'apply_xray_config')
+        for overrides in [{}, {'transport': 'ws'}, {'profile': 'invalid'},
+                          {'cert_path': 'missing', 'key_path': 'missing', 'sni': 'example.test'}]:
+            result = self.client.post('/api/quick-create', json={'profile': 'throughput', **overrides})
+            self.assertEqual(result.status_code, 400)
+        self.assertFalse(self.client.get('/api/inbounds').json['inbounds'])
+        apply.assert_not_called()
+
+    def test_vision_across_server_client_export_and_subscription(self):
+        self.override(panel, 'apply_xray_config', return_value=(True, 'ok'))
+        self.override(panel.ssl, 'SSLContext')
+        self.override(panel, '_bbr_allowed', return_value=True)
+        self.run_cmd.side_effect = FileNotFoundError
+        panel.set_setting('panel_domain', 'proxy.example.test')
+        panel.set_setting('panel_cert', 'test-cert')
+        panel.set_setting('panel_key', 'test-key')
+        created = self.client.post('/api/quick-create', json={'profile': 'throughput'}).json
+        self.assertTrue(created['success'])
+        link = created['link']
+        self.assertIn('flow=xtls-rprx-vision', link)
+        self.assertIn('sni=proxy.example.test', link)
+        self.assertIn('security=tls', link)
+        self.assertEqual(self.client.get('/api/clients/1/link').json['link'], link)
+        subscription = self.client.get('/sub/' + created['client_id'])
+        self.assertEqual(base64.b64decode(subscription.data).decode().strip(), link)
+        self.assertTrue(self.client.post('/api/clients', json={'inbound_id': 1}).json['success'])
+        inbound = panel.generate_xray_config()['inbounds'][0]
+        self.assertEqual([c['flow'] for c in inbound['settings']['clients']], [panel.VISION] * 2)
+        self.assertEqual(inbound['streamSettings']['sockopt']['tcpcongestion'], 'bbr')
+        client = self.client.get('/api/clients/2/xray.json')
+        self.assertTrue(client.cache_control.no_store)
+        self.assertEqual(client.json['inbounds'][0]['listen'], '127.0.0.1')
+        outbound = client.json['outbounds'][0]
+        self.assertEqual(outbound['settings']['flow'], panel.VISION)
+        self.assertTrue(outbound['streamSettings']['tlsSettings']['enableSessionResumption'])
+        self.assertEqual(panel.app.test_client().get('/api/clients/1/xray.json').status_code, 401)
+        self.assertNotIn('test-key', client.text)
+
+    def test_trojan_profile_and_rollback(self):
+        self.override(panel, 'apply_xray_config', return_value=(True, 'ok'))
+        self.override(panel.ssl, 'SSLContext')
+        self.override(panel, '_bbr_allowed', return_value=False)
+        self.run_cmd.side_effect = FileNotFoundError
+        data = dict(port=5432, protocol='trojan', remark='test', sni='proxy.example.test',
+                    cert_path='test-cert', key_path='test-key', profile='throughput')
+        self.assertTrue(self.client.post('/api/inbounds', json=data).json['success'])
+        self.assertTrue(self.client.post('/api/clients', json={'inbound_id': 1}).json['success'])
+        server = panel.generate_xray_config()['inbounds'][0]
+        self.assertTrue(server['sniffing']['routeOnly'])
+        self.assertTrue(server['streamSettings']['tlsSettings']['enableSessionResumption'])
+        self.assertNotIn('tcpcongestion', server['streamSettings']['sockopt'])
+        link = self.client.get('/api/clients/1/link').json['link']
+        self.assertTrue(link.startswith('trojan://'))
+        self.assertNotIn('flow=', link)
+        client = self.client.get('/api/clients/1/xray.json').json['outbounds'][0]
+        self.assertEqual(client['settings']['password'], server['settings']['clients'][0]['password'])
+        self.assertNotIn('flow', client['settings'])
+        result = self.client.put('/api/inbounds/1', json={**data, 'transport': 'ws'})
+        self.assertEqual(result.status_code, 400)
+        data['profile'] = 'standard'
+        self.assertTrue(self.client.put('/api/inbounds/1', json=data).json['success'])
+        server = panel.generate_xray_config()['inbounds'][0]
+        self.assertNotIn('routeOnly', server['sniffing'])
+        self.assertEqual(self.client.get('/api/clients/1/xray.json').status_code, 400)
+
+    def test_previous_installation_keeps_standard_profile(self):
+        db = panel.get_db()
+        db.execute('ALTER TABLE inbounds RENAME TO old_inbounds')
+        db.execute('CREATE TABLE inbounds(id INTEGER PRIMARY KEY, remark TEXT)')
+        db.execute("INSERT INTO inbounds VALUES(1,'existing')")
+        db.commit()
+        db.close()
+        panel.init_db()
+        panel.init_db()
+        db = panel.get_db()
+        self.addCleanup(db.close)
+        old = db.execute('SELECT * FROM inbounds').fetchone()
+        self.assertEqual(old['profile'], 'standard')
+        self.assertEqual(old['transport'], 'tcp')
+        self.assertEqual(old['remark'], 'existing')
+
+    def test_empty_reality_flow_uses_the_same_default_in_link_and_server(self):
+        self.seed()
+        self.run_cmd.side_effect = FileNotFoundError
+        db = panel.get_db()
+        db.execute("UPDATE inbounds SET tls_type='reality' WHERE id=1")
+        db.commit()
+        db.close()
+        link = self.client.get('/api/clients/1/link').json['link']
+        server = panel.generate_xray_config()['inbounds'][0]
+        flow = server['settings']['clients'][0]['flow']
+        self.assertEqual(flow, panel.VISION)
+        self.assertIn('flow=' + flow, link)
+
     def test_dashboard_coalesces_service_checks(self):
         self.override(panel, '_stats_at', None)
         self.override(panel, '_addresses')
@@ -166,6 +267,21 @@ class PanelTest(unittest.TestCase):
         for _ in range(2):
             with self.assertRaises(ValueError):
                 panel._transfer()
+
+    def test_client_measurement_uses_only_the_local_socks_proxy(self):
+        self.run_cmd.side_effect = [
+            subprocess.CompletedProcess([], 0, b'200|25000000|10|0.05'),
+            subprocess.CompletedProcess([], 0, b'200|2000000|2|0.04'),
+            subprocess.CompletedProcess([], 7, b'', b'Connection refused')]
+        self.assertEqual(measure_client.measure(10808, False), (20, 50))
+        self.assertEqual(measure_client.measure(10808, True), (8, 40))
+        self.assertEqual(len(self.run_cmd.call_args.kwargs['input']), 2_000_000)
+        with self.assertRaises(RuntimeError):
+            measure_client.measure(10808, False)
+        self.assertEqual(self.run_cmd.call_count, 3)
+        for call in self.run_cmd.call_args_list:
+            self.assertIn('socks5h://127.0.0.1:10808', call.args[0])
+            self.assertEqual(call.args[0][call.args[0].index('--noproxy')+1], '')
 
     def test_log_tail_preserves_utf8_and_limits_types(self):
         last = 'ක' + 'x' * 8191

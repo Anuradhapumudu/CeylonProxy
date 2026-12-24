@@ -2,6 +2,12 @@
 
 Optimized VPN tools for Sri Lanka, featuring an automatic Xray VLESS+Reality setup for SLT Zoom bypass, and a WireGuard management script for Surfshark endpoints.
 
+## VLESS and Trojan connection speed
+
+For a new TLS connection, go to **Quick Create → TCP → Throughput**. Use a certificate that covers your server name. VLESS uses Vision and needs a compatible client. Trojan uses TCP with TLS. Existing inbounds stay on their original profile.
+
+[Profile setup, benchmark results and rollback](docs/tunnel-performance.md) · [Quick Create preview](docs/throughput-profile.png)
+
 ## Web management panel
 
 [Performance and usability audit](docs/panel-audit.md) · [Desktop preview](docs/dashboard-desktop.png) · [Mobile preview](docs/dashboard-mobile.png)

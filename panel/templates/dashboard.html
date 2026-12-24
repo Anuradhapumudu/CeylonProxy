@@ -37,7 +37,8 @@
             <a href="/logout" title="Sign out" aria-label="Sign out" class="icon-btn"><i class="bi bi-box-arrow-right"></i></a>
         </div>
     </aside>
-    <main id="main" class="main-content" tabindex="-1">
+    <main id="main" class="main-content" tabindex="-1"
+          data-domain="{{ panel_domain }}" data-tls-ready="{{ 'yes' if tls_ready else 'no' }}">
         <header class="topbar">
             <button id="menu" class="menu-toggle" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false" onclick="toggleSidebar(true)"><i class="bi bi-list"></i></button>
             <h1 id="pageTitle" tabindex="-1">Dashboard</h1>
@@ -422,6 +423,17 @@
         </div>
     </main>
 
+    {% macro connection_profile(prefix) %}
+    <div class="form-group connection-profile">
+        <label for="{{ prefix }}Profile">Connection profile</label>
+        <select id="{{ prefix }}Profile" aria-describedby="{{ prefix }}Hint">
+            <option value="standard">Standard</option>
+            <option value="throughput">Throughput</option>
+        </select>
+        <p id="{{ prefix }}Hint" class="profile-hint" aria-live="polite"></p>
+    </div>
+    {% endmacro %}
+
     <!-- Quick Create Modal -->
     <dialog class="modal" id="quickModal" aria-labelledby="quickModalTitle">
         <div class="modal-header accent-header">
@@ -455,9 +467,10 @@
                     <input type="text" id="qcRemark" placeholder="e.g. My-VPN">
                 </div>
             </div>
+            {{ connection_profile('qc') }}
             <div class="form-group">
-                <label for="qcSNI"><i class="bi bi-globe"></i> SNI (for tunneling)</label>
-                <input type="text" id="qcSNI" value="teams.microsoft.com" placeholder="teams.microsoft.com">
+                <label for="qcSNI"><i class="bi bi-globe"></i> TLS server name (SNI)</label>
+                <input type="text" id="qcSNI" placeholder="vpn.example.com">
             </div>
             <div class="form-group">
                 <label for="qcEmail"><i class="bi bi-person"></i> Client Email / Name</label>
@@ -496,6 +509,9 @@
             <button class="btn btn-primary copy-btn" onclick="copyResultLink()">
                 <i class="bi bi-clipboard"></i> Copy Link
             </button>
+            <a class="btn btn-secondary" id="resultJson" download hidden>
+                <i class="bi bi-download"></i> Download Xray client JSON
+            </a>
         </div>
     </dialog>
 
@@ -527,10 +543,11 @@
                     <select id="ibTransport" class="select-input"><option value="tcp" selected>TCP</option><option value="ws">WebSocket</option></select>
                 </div>
                 <div class="form-group flex-1">
-                    <label class="floating-label" for="ibSNI"><i class="bi bi-globe"></i> SNI (Optional)</label>
+                    <label class="floating-label" for="ibSNI"><i class="bi bi-globe"></i> TLS server name (SNI)</label>
                     <input type="text" id="ibSNI" class="floating-input" placeholder=" ">
                 </div>
             </div>
+            {{ connection_profile('ib') }}
             <div class="form-group">
                 <label class="floating-label" for="ibCert"><i class="bi bi-file-earmark-lock"></i> Certificate Path (blank = global)</label>
                 <input type="text" id="ibCert" class="floating-input" placeholder=" ">
@@ -585,6 +602,9 @@
             <div class="qr-container" id="shareLinkQR"></div>
             <textarea id="shareLink" aria-label="Share link" class="share-link-box" readonly></textarea>
             <button class="btn btn-primary copy-btn" onclick="copyLink()"><i class="bi bi-clipboard"></i> Copy Link</button>
+            <a class="btn btn-secondary" id="shareJson" download hidden>
+                <i class="bi bi-download"></i> Download Xray client JSON
+            </a>
         </div>
     </dialog>
 
